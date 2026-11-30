@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from owe import (
@@ -240,6 +241,11 @@ def build_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
     prog="owe",
     description="Bill splitter and tracker.",
+  )
+  parser.add_argument(
+    "--version",
+    action="version",
+    version=f"%(prog)s {version('owe')}",
   )
   parser.add_argument(
     "--database",

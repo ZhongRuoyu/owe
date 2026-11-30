@@ -95,6 +95,8 @@ Owe provides a command-line utility, `owe`, for managing users and records from
 the command line.
 Use it as follows:
 
+- `owe --version`:
+  Show the installed version and exit.
 - `owe [--database <path>] user list [--active] [--format <format>]`:
   List all users, or only active users if `--active` is specified.
 - `owe [--database <path>] user add <id> <name>`:
