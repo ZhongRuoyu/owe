@@ -4,13 +4,13 @@
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from .money import CENTS_PER_UNIT, amount_to_cents
 
 
-class RecordType(str, Enum):
+class RecordType(StrEnum):
   DEBT = "DEBT"
   PAYMENT = "PAYMENT"
 
@@ -47,9 +47,7 @@ class Record:
   @staticmethod
   def from_database_row(row: dict[str, Any]) -> "Record":
     """Create a ``Record`` from a database row mapping."""
-    created_at = dt.datetime.fromtimestamp(
-      row["created_at"] / 1000, tz=dt.timezone.utc
-    )
+    created_at = dt.datetime.fromtimestamp(row["created_at"] / 1000, tz=dt.UTC)
     return Record(
       id=row["id"],
       type=RecordType(row["type"]),
@@ -150,7 +148,7 @@ class AggregatedRecord:
     """Split an aggregated record into per-borrower ``Record`` entries."""
     self._validate_borrowers()
     each_amount = self._ceildiv(self.amount, len(self.borrowers))
-    created_at = dt.datetime.now(tz=dt.timezone.utc)
+    created_at = dt.datetime.now(tz=dt.UTC)
     return [
       Record(
         type=self.type,

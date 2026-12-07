@@ -42,7 +42,7 @@ def make_record(
   remarks: str | None = "Dinner",
 ) -> Record:
   """Create a deterministic record for database tests."""
-  created_at = dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.timezone.utc)
+  created_at = dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.UTC)
   return Record(
     type=RecordType.DEBT,
     lender=lender,
@@ -130,7 +130,7 @@ def test_add_records_assigns_ids_and_round_trips_fields(
   expected_second_record_id = 2
   dinner_amount = 100
   taxi_amount = 30
-  created_at = dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.timezone.utc)
+  created_at = dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.UTC)
   records = [
     make_record(amount=dinner_amount),
     make_record(

@@ -28,7 +28,7 @@ def make_record(record_id: int) -> Record:
     borrower=f"borrower-{record_id}",
     amount=100,
     created_by="creator",
-    created_at=dt.datetime.now(tz=dt.timezone.utc),
+    created_at=dt.datetime.now(tz=dt.UTC),
     remarks=None,
   )
 

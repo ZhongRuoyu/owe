@@ -174,7 +174,7 @@ def make_record(
     borrower=borrower,
     amount=amount,
     created_by="alice",
-    created_at=dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.timezone.utc),
+    created_at=dt.datetime(2026, 6, 8, 12, 30, tzinfo=dt.UTC),
     remarks=None,
     active=active,
   )
