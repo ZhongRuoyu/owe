@@ -25,7 +25,7 @@ RUN \
   --mount=type=cache,target=/root/.cache/uv \
   <<RUN
   set -eux
-  uv sync --all-groups --all-extras
+  uv sync --all-extras
   uv pip install uvicorn
 RUN
 
