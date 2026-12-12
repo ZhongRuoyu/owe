@@ -16,3 +16,15 @@ dist
 .env
 *.csv
 *.db
+
+# Cloudflare Workers
+node_modules/
+.wrangler/
+.venv-workers/
+python_modules/
+
+# Environment variables
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example

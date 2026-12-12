@@ -1,0 +1,189 @@
+# Copyright (c) 2024 - 2026 Ruoyu Zhong
+# SPDX-License-Identifier: MIT
+
+from contextlib import closing
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.request import pathname2url
+
+from . import _sql as sql
+from .database import (
+  Database,
+  DatabaseConfigurationError,
+  DatabaseConnectionError,
+  DatabaseError,
+  DatabaseInitializationError,
+  DatabaseIntegrityError,
+  RecordNotFoundError,
+  UserAlreadyExistsError,
+  UserNotFoundError,
+)
+from .record import Record
+from .user import User
+
+if TYPE_CHECKING:
+  import sqlite3
+
+SQLITE_DEFAULT_CONNECT_TIMEOUT = 5
+SQLITE_DEFAULT_BUSY_TIMEOUT_MS = 5000
+
+
+class SqliteDatabase(Database):
+  """An SQLite database backend for managing users and records."""
+
+  _uri: str
+  _connect_timeout: float
+  _busy_timeout_ms: int
+
+  def __init__(
+    self,
+    path: Path,
+    *,
+    create: bool,
+    connect_timeout: float = SQLITE_DEFAULT_CONNECT_TIMEOUT,
+    busy_timeout_ms: int = SQLITE_DEFAULT_BUSY_TIMEOUT_MS,
+  ) -> None:
+    """Initialize the SQLite database with a database file path."""
+    file = pathname2url(str(path))
+    mode = "rwc" if create else "rw"
+    self._uri = f"file:{file}?mode={mode}"
+    self._connect_timeout = connect_timeout
+    self._busy_timeout_ms = busy_timeout_ms
+
+  def init(self) -> None:
+    """Create database tables and views if they do not already exist."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        for statement in sql.SCHEMA:
+          conn.execute(statement)
+      except conn.Error as error:
+        msg = f"Failed to initialize the database at {self._uri}: {error}"
+        raise DatabaseInitializationError(msg) from error
+
+  def get_users(self, *, active_only: bool = False) -> list[User]:
+    """Fetch users from the database ordered by display name."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        rows = cur.execute(sql.get_users(active_only=active_only)).fetchall()
+      except conn.Error as error:
+        msg = f"Failed to fetch users: {error}"
+        raise DatabaseError(msg) from error
+    return [User.from_database_row(row) for row in rows]
+
+  def add_user(self, user: User) -> None:
+    """Insert a user row into the database."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        cur.execute(sql.ADD_USER, user.to_insert_values())
+      except conn.IntegrityError as error:
+        msg = "User with the same ID or name already exists"
+        raise UserAlreadyExistsError(msg) from error
+      except conn.Error as error:
+        msg = f"Failed to add user: {error}"
+        raise DatabaseError(msg) from error
+
+  def set_user_active(self, user_id: str, *, active: bool) -> int:
+    """Set a user's active flag and return the number of updated rows."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        cur.execute(sql.SET_USER_ACTIVE, (active, user_id))
+      except conn.Error as error:
+        msg = f"Failed to update user: {error}"
+        raise DatabaseError(msg) from error
+      if cur.rowcount == 0:
+        msg = f"No user found with ID {user_id}"
+        raise UserNotFoundError(msg)
+      return cur.rowcount
+
+  def get_records(self, *, active_only: bool = False) -> list[Record]:
+    """Fetch records from the database ordered by ID."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        rows = cur.execute(sql.get_records(active_only=active_only)).fetchall()
+      except conn.Error as error:
+        msg = f"Failed to fetch records: {error}"
+        raise DatabaseError(msg) from error
+    return [Record.from_database_row(row) for row in rows]
+
+  def add_records(self, records: list[Record]) -> None:
+    """Insert records and populate generated IDs on each record object."""
+    ids = []
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        for record in records:
+          cur.execute(sql.ADD_RECORD, record.to_insert_values())
+          ids.append(cur.lastrowid)
+      except conn.IntegrityError as error:
+        msg = f"Failed to add records due to constraint violation: {error}"
+        raise DatabaseIntegrityError(msg) from error
+      except conn.Error as error:
+        msg = f"Failed to add records: {error}"
+        raise DatabaseError(msg) from error
+    for record, record_id in zip(records, ids, strict=True):
+      record.id = record_id
+
+  def set_records_active(self, ids: list[int], *, active: bool) -> int:
+    """Set the active flag for record IDs and return affected row count."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        cur.executemany(
+          sql.SET_RECORD_ACTIVE,
+          [(active, record_id) for record_id in ids],
+        )
+      except conn.Error as error:
+        msg = f"Failed to update records: {error}"
+        raise DatabaseError(msg) from error
+      if cur.rowcount != len(ids):
+        msg = "One or more records were not found"
+        raise RecordNotFoundError(msg)
+      return cur.rowcount
+
+  def get_net_balances(self) -> dict[str, int]:
+    """Return per-user net balances computed from active records."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        cur = conn.cursor()
+        rows = cur.execute(sql.GET_NET_BALANCES).fetchall()
+      except conn.Error as error:
+        msg = f"Failed to fetch net balances: {error}"
+        raise DatabaseError(msg) from error
+    return {row["user"]: row["balance"] for row in rows}
+
+  def _connect(self) -> "sqlite3.Connection":
+    """Create an SQLite connection configured for integrity and contention."""
+    # The standalone driver is unnecessary when using Workers storage.
+    import sqlite3  # noqa: PLC0415
+
+    try:
+      conn = sqlite3.connect(self._uri, uri=True, timeout=self._connect_timeout)
+    except sqlite3.Error as error:
+      msg = f"Failed to connect to the database at {self._uri}: {error}"
+      raise DatabaseConnectionError(msg) from error
+    try:
+      conn.execute("PRAGMA foreign_keys = ON;")
+      conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms};")
+    except conn.Error as error:
+      msg = f"Failed to configure the database at {self._uri}: {error}"
+      raise DatabaseConfigurationError(msg) from error
+    conn.row_factory = self._dict_factory
+    return conn
+
+  @staticmethod
+  def _dict_factory(
+    cursor: "sqlite3.Cursor",
+    row: tuple[Any, ...],
+  ) -> dict[str, Any]:
+    """Convert an SQLite row tuple into a dict keyed by column name."""
+    return dict(
+      zip(
+        [column[0] for column in cursor.description],
+        row,
+        strict=True,
+      )
+    )

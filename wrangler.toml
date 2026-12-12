@@ -1,0 +1,27 @@
+name = "owe"
+main = "src/worker.py"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["python_workers"]
+# Configure a hostname protected by Cloudflare Access before going live.
+workers_dev = false
+preview_urls = false
+
+[vars]
+OWE_CLIENT_IP_HEADER = "CF-Connecting-IP"
+
+[observability]
+enabled = true
+
+[placement]
+mode = "smart"
+
+[assets]
+directory = "src/owe/app/static"
+
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "LedgerDurableObject"
+
+[exports.LedgerDurableObject]
+type = "durable-object"
+storage = "sqlite"

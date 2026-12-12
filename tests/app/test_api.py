@@ -3,18 +3,21 @@
 
 import asyncio
 import datetime as dt
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import unquote, urlsplit
 
-import httpx
 import pytest
-from fastapi import status
+from fastapi import FastAPI, status
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import Message, Scope
 
 import owe.app.api as api_module
 from owe import (
   DatabaseError,
-  Owe,
+  Ledger,
   Record,
   RecordType,
   SqliteDatabase,
@@ -23,17 +26,112 @@ from owe import (
 from owe.app.config import Config
 from owe.app.telegram_announcer import TelegramAnnouncer
 
-BASE_URL = "http://testserver"
 DEFAULT_CLIENT = ("127.0.0.1", 123)
 MISSING_RECORD_ID = 999
 
 
 @dataclass(slots=True)
-class APIHarness:
+class APIResponse:
+  """Capture the status, headers, and body of one ASGI response."""
+
+  status_code: int
+  headers: Headers
+  body: bytes
+
+  def json(self) -> dict[str, Any]:
+    """Decode the response body as JSON."""
+    return json.loads(self.body)
+
+
+@dataclass(slots=True)
+class APIClient:
+  """Send test requests to one in-process ASGI application."""
+
+  app: FastAPI
+
+  async def _async_request(
+    self,
+    method: str,
+    path: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    client: tuple[str, int] = DEFAULT_CLIENT,
+  ) -> APIResponse:
+    """Send a request to the API ASGI app."""
+    target = urlsplit(path)
+    request_headers = MutableHeaders(headers)
+    body = b""
+    if json_body is not None:
+      body = json.dumps(json_body).encode()
+      request_headers.setdefault("content-type", "application/json")
+    scope: Scope = {
+      "type": "http",
+      "asgi": {"version": "3.0", "spec_version": "2.4"},
+      "http_version": "1.1",
+      "method": method,
+      "scheme": "http",
+      "path": unquote(target.path),
+      "raw_path": target.path.encode(),
+      "query_string": target.query.encode(),
+      "root_path": "",
+      "headers": request_headers.raw,
+      "client": client,
+      "server": ("testserver", 80),
+    }
+    request = [{"type": "http.request", "body": body, "more_body": False}]
+    messages: list[Message] = []
+    response_complete = asyncio.Event()
+
+    async def receive() -> Message:
+      if request:
+        return request.pop()
+      await response_complete.wait()
+      return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+      messages.append(message)
+      if message["type"] == "http.response.body" and not message.get(
+        "more_body"
+      ):
+        response_complete.set()
+
+    await self.app(scope, receive, send)
+    start, *chunks = messages
+    assert start["type"] == "http.response.start"
+    return APIResponse(
+      start["status"],
+      Headers(raw=start["headers"]),
+      b"".join(chunk.get("body", b"") for chunk in chunks),
+    )
+
+  def request(
+    self,
+    method: str,
+    path: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    client: tuple[str, int] = DEFAULT_CLIENT,
+  ) -> APIResponse:
+    """Send a synchronous test request to the API app."""
+    return asyncio.run(
+      self._async_request(
+        method,
+        path,
+        json_body=json_body,
+        headers=headers,
+        client=client,
+      )
+    )
+
+
+@dataclass(slots=True)
+class APIHarness(APIClient):
   """Services bound to the API app for one test."""
 
   database: SqliteDatabase
-  owe_service: Owe
+  ledger: Ledger
 
 
 class SpyTelegramAnnouncer(TelegramAnnouncer):
@@ -89,59 +187,14 @@ def configure_api(
     database_path=database_path,
     currency=currency,
     request_id_header=request_id_header,
+    client_ip_header=None,
     trust_proxy=trust_proxy,
     telegram_bot_token=None,
     telegram_chat_id=None,
   )
-  owe_service = Owe(database)
-  setattr(api_module.api.state, api_module.CONFIG_STATE_KEY, config)
-  setattr(api_module.api.state, api_module.OWE_SERVICE_STATE_KEY, owe_service)
-  setattr(
-    api_module.api.state, api_module.TELEGRAM_ANNOUNCER_STATE_KEY, announcer
-  )
-  return APIHarness(database=database, owe_service=owe_service)
-
-
-async def async_request(
-  method: str,
-  path: str,
-  *,
-  json_body: dict[str, Any] | None = None,
-  headers: dict[str, str] | None = None,
-  client: tuple[str, int] = DEFAULT_CLIENT,
-) -> httpx.Response:
-  """Send a request to the API ASGI app."""
-  transport = httpx.ASGITransport(app=api_module.api, client=client)
-  async with httpx.AsyncClient(
-    transport=transport,
-    base_url=BASE_URL,
-  ) as async_client:
-    return await async_client.request(
-      method,
-      path,
-      json=json_body,
-      headers=headers,
-    )
-
-
-def request(
-  method: str,
-  path: str,
-  *,
-  json_body: dict[str, Any] | None = None,
-  headers: dict[str, str] | None = None,
-  client: tuple[str, int] = DEFAULT_CLIENT,
-) -> httpx.Response:
-  """Send a synchronous test request to the API app."""
-  return asyncio.run(
-    async_request(
-      method,
-      path,
-      json_body=json_body,
-      headers=headers,
-      client=client,
-    )
-  )
+  app = api_module.create_api(config, database, announcer)
+  ledger = getattr(app.state, api_module.LEDGER_STATE_KEY)
+  return APIHarness(app=app, database=database, ledger=ledger)
 
 
 def record_body(
@@ -180,16 +233,16 @@ def make_record(
   )
 
 
-def response_body(response: httpx.Response) -> dict[str, object]:
+def response_body(response: APIResponse) -> dict[str, object]:
   """Return a JSON response body with a precise static type."""
-  return cast("dict[str, object]", response.json())
+  return response.json()
 
 
 def test_get_config_returns_client_config(database_path: Path) -> None:
   """Ensure the config endpoint returns client-facing settings."""
-  configure_api(database_path, currency="SGD")
+  harness = configure_api(database_path, currency="SGD")
 
-  response = request("GET", "/config")
+  response = harness.request("GET", "/config")
 
   assert response.status_code == status.HTTP_200_OK
   assert response_body(response) == {"currency": "SGD"}
@@ -197,9 +250,9 @@ def test_get_config_returns_client_config(database_path: Path) -> None:
 
 def test_get_users_returns_active_users_only(database_path: Path) -> None:
   """Ensure inactive users are hidden from API user lookup."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request("GET", "/users")
+  response = harness.request("GET", "/users")
 
   body = response_body(response)
   assert response.status_code == status.HTTP_200_OK
@@ -222,7 +275,7 @@ def test_get_records_returns_active_and_inactive_records(
   ]
   harness.database.add_records(records)
 
-  response = request("GET", "/records")
+  response = harness.request("GET", "/records")
 
   body = response_body(response)
   response_records = cast("list[dict[str, object]]", body["records"])
@@ -237,9 +290,9 @@ def test_add_records_creates_split_records_with_request_header_identity(
   database_path: Path,
 ) -> None:
   """Ensure record creation validates users, splits, and stores creator."""
-  configure_api(database_path, request_id_header="X-Owe-User")
+  harness = configure_api(database_path, request_id_header="X-Owe-User")
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(
@@ -267,9 +320,9 @@ def test_add_records_uses_trusted_proxy_ip_when_configured(
   database_path: Path,
 ) -> None:
   """Ensure requester identity can come from the first forwarded IP."""
-  configure_api(database_path, trust_proxy=True)
+  harness = configure_api(database_path, trust_proxy=True)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(),
@@ -286,9 +339,9 @@ def test_add_records_falls_back_to_remote_address(
   database_path: Path,
 ) -> None:
   """Ensure requester identity falls back to the ASGI client host."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(),
@@ -303,9 +356,9 @@ def test_add_records_falls_back_to_remote_address(
 
 def test_add_records_rejects_unknown_lender(database_path: Path) -> None:
   """Ensure records cannot be created for an unknown lender."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(lender="missing"),
@@ -320,9 +373,9 @@ def test_add_records_rejects_unknown_lender(database_path: Path) -> None:
 
 def test_add_records_rejects_inactive_borrower(database_path: Path) -> None:
   """Ensure inactive users are rejected as add-record participants."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(borrowers=["dave"]),
@@ -339,9 +392,9 @@ def test_add_records_rejects_duplicate_borrowers(
   database_path: Path,
 ) -> None:
   """Ensure duplicate borrower IDs return a client error."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(borrowers=["bob", "bob"]),
@@ -358,9 +411,9 @@ def test_add_records_rejects_lender_only_borrowers(
   database_path: Path,
 ) -> None:
   """Ensure borrower lists that produce no records return a client error."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(borrowers=["alice"]),
@@ -375,9 +428,9 @@ def test_add_records_rejects_lender_only_borrowers(
 
 def test_add_records_rejects_invalid_schema(database_path: Path) -> None:
   """Ensure FastAPI rejects malformed add-record payloads before handling."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body={
@@ -395,9 +448,9 @@ def test_add_records_rejects_invalid_schema(database_path: Path) -> None:
 def test_add_records_announces_created_records(database_path: Path) -> None:
   """Ensure configured Telegram announcements receive created records."""
   announcer = SpyTelegramAnnouncer()
-  configure_api(database_path, announcer=announcer)
+  harness = configure_api(database_path, announcer=announcer)
 
-  response = request(
+  response = harness.request(
     "POST",
     "/records",
     json_body=record_body(borrowers=["bob", "carol"]),
@@ -417,7 +470,7 @@ def test_set_records_active_updates_existing_records(
   harness = configure_api(database_path)
   harness.database.add_records([make_record(), make_record(amount=40)])
 
-  response = request(
+  response = harness.request(
     "PATCH",
     "/records/status",
     json_body={
@@ -441,7 +494,7 @@ def test_set_records_active_rejects_missing_ids_and_rolls_back(
   harness = configure_api(database_path)
   harness.database.add_records([make_record()])
 
-  response = request(
+  response = harness.request(
     "PATCH",
     "/records/status",
     json_body={
@@ -462,9 +515,9 @@ def test_set_records_active_rejects_invalid_schema(
   database_path: Path,
 ) -> None:
   """Ensure FastAPI rejects malformed status-update payloads."""
-  configure_api(database_path)
+  harness = configure_api(database_path)
 
-  response = request(
+  response = harness.request(
     "PATCH",
     "/records/status",
     json_body={
@@ -488,7 +541,7 @@ def test_set_records_active_announces_status_change(
   )
   harness.database.add_records([make_record()])
 
-  response = request(
+  response = harness.request(
     "PATCH",
     "/records/status",
     json_body={
@@ -517,7 +570,7 @@ def test_get_summary_returns_alias_keys(database_path: Path) -> None:
     ]
   )
 
-  response = request("GET", "/summary")
+  response = harness.request("GET", "/summary")
 
   assert response.status_code == status.HTTP_200_OK
   assert response_body(response) == {
@@ -550,9 +603,9 @@ def test_database_errors_return_generic_500(
     msg = "boom"
     raise DatabaseError(msg)
 
-  monkeypatch.setattr(harness.owe_service, method_name, raise_database_error)
+  monkeypatch.setattr(harness.ledger, method_name, raise_database_error)
 
-  response = request("GET", path)
+  response = harness.request("GET", path)
 
   assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
   assert response_body(response) == {

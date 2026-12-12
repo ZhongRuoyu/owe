@@ -12,7 +12,7 @@ from pathlib import Path
 from owe import (
   AggregatedRecord,
   DatabaseError,
-  Owe,
+  Ledger,
   Record,
   RecordType,
   SqliteDatabase,
@@ -132,10 +132,10 @@ def print_summary(
       return
 
 
-def list_users(owe: Owe, *, active_only: bool, output_format: str) -> int:
+def list_users(ledger: Ledger, *, active_only: bool, output_format: str) -> int:
   """Print all users in a fixed-width table."""
   try:
-    users = owe.get_users(active_only=active_only)
+    users = ledger.get_users(active_only=active_only)
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -144,11 +144,11 @@ def list_users(owe: Owe, *, active_only: bool, output_format: str) -> int:
   return 0
 
 
-def add_user(owe: Owe, user_id: str, name: str) -> int:
+def add_user(ledger: Ledger, user_id: str, name: str) -> int:
   """Add a user and print the new user's ID on success."""
   user = User(user_id, name)
   try:
-    owe.add_user(user)
+    ledger.add_user(user)
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -157,10 +157,10 @@ def add_user(owe: Owe, user_id: str, name: str) -> int:
   return 0
 
 
-def set_user_active(owe: Owe, user_id: str, *, active: bool) -> int:
+def set_user_active(ledger: Ledger, user_id: str, *, active: bool) -> int:
   """Set a user's active status and print the ID on success."""
   try:
-    owe.set_user_active(user_id, active=active)
+    ledger.set_user_active(user_id, active=active)
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -169,10 +169,12 @@ def set_user_active(owe: Owe, user_id: str, *, active: bool) -> int:
   return 0
 
 
-def list_records(owe: Owe, *, active_only: bool, output_format: str) -> int:
+def list_records(
+  ledger: Ledger, *, active_only: bool, output_format: str
+) -> int:
   """Print all records in a fixed-width table."""
   try:
-    records = owe.get_records(active_only=active_only)
+    records = ledger.get_records(active_only=active_only)
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -182,7 +184,7 @@ def list_records(owe: Owe, *, active_only: bool, output_format: str) -> int:
 
 
 def add_records(  # noqa: PLR0913
-  owe: Owe,
+  ledger: Ledger,
   *,
   record_type: str,
   lender: str,
@@ -202,7 +204,7 @@ def add_records(  # noqa: PLR0913
     remarks=remarks,
   )
   try:
-    records = owe.add_records(aggregated_record)
+    records = ledger.add_records(aggregated_record)
   except (DatabaseError, ValueError) as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -211,10 +213,10 @@ def add_records(  # noqa: PLR0913
   return 0
 
 
-def set_record_active(owe: Owe, ids: list[int], *, active: bool) -> int:
+def set_record_active(ledger: Ledger, ids: list[int], *, active: bool) -> int:
   """Activate or cancel records by IDs, and print the IDs on success."""
   try:
-    owe.set_records_active(ids, active=active)
+    ledger.set_records_active(ids, active=active)
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -224,10 +226,10 @@ def set_record_active(owe: Owe, ids: list[int], *, active: bool) -> int:
   return 0
 
 
-def show_summary(owe: Owe, *, output_format: str) -> int:
+def show_summary(ledger: Ledger, *, output_format: str) -> int:
   """Print the summary of transactions in a fixed-width table or JSON format."""
   try:
-    summary = owe.get_summary()
+    summary = ledger.get_summary()
   except DatabaseError as error:
     print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -441,40 +443,40 @@ def build_parser() -> argparse.ArgumentParser:
   return parser
 
 
-def handle_user_command(owe: Owe, args: argparse.Namespace) -> int:
+def handle_user_command(ledger: Ledger, args: argparse.Namespace) -> int:
   """Handle the "user" subcommand and its subcommands."""
   result = None
   match args.user_command:
     case "list":
       result = list_users(
-        owe,
+        ledger,
         active_only=args.active,
         output_format=args.format,
       )
     case "add":
-      result = add_user(owe, args.id, args.name)
+      result = add_user(ledger, args.id, args.name)
     case "activate":
-      result = set_user_active(owe, args.id, active=True)
+      result = set_user_active(ledger, args.id, active=True)
     case "deactivate":
-      result = set_user_active(owe, args.id, active=False)
+      result = set_user_active(ledger, args.id, active=False)
   if result is not None:
     return result
   return 1
 
 
-def handle_record_command(owe: Owe, args: argparse.Namespace) -> int:
+def handle_record_command(ledger: Ledger, args: argparse.Namespace) -> int:
   """Handle the "record" subcommand and its subcommands."""
   result = None
   match args.record_command:
     case "list":
       result = list_records(
-        owe,
+        ledger,
         active_only=args.active,
         output_format=args.format,
       )
     case "add":
       result = add_records(
-        owe,
+        ledger,
         record_type=args.type,
         lender=args.lender,
         borrowers=args.borrowers,
@@ -484,11 +486,11 @@ def handle_record_command(owe: Owe, args: argparse.Namespace) -> int:
         output_format=args.format,
       )
     case "activate":
-      result = set_record_active(owe, args.ids, active=True)
+      result = set_record_active(ledger, args.ids, active=True)
     case "cancel":
-      result = set_record_active(owe, args.ids, active=False)
+      result = set_record_active(ledger, args.ids, active=False)
     case "summary":
-      result = show_summary(owe, output_format=args.format)
+      result = show_summary(ledger, output_format=args.format)
   if result is not None:
     return result
   return 1
@@ -516,12 +518,12 @@ def main() -> int:
   match args.command:
     case "user":
       database = SqliteDatabase(args.database, create=False)
-      owe = Owe(database)
-      result = handle_user_command(owe, args)
+      ledger = Ledger(database)
+      result = handle_user_command(ledger, args)
     case "record":
       database = SqliteDatabase(args.database, create=False)
-      owe = Owe(database)
-      result = handle_record_command(owe, args)
+      ledger = Ledger(database)
+      result = handle_record_command(ledger, args)
     case "database":
       result = handle_database_command(args)
   if result is not None:

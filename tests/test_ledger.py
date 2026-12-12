@@ -9,7 +9,7 @@ import pytest
 
 from owe import (
   AggregatedRecord,
-  Owe,
+  Ledger,
   Record,
   RecordType,
   SummaryTransaction,
@@ -63,14 +63,14 @@ def assert_summary_uses_original_directions(
   assert all(transaction.to_user in creditors for transaction in summary)
 
 
-class OweTests(unittest.TestCase):
+class TestLedger(unittest.TestCase):
   database: Mock
-  owe: Owe
+  ledger: Ledger
 
   def setUp(self) -> None:
-    """Create an Owe service with a mocked database backend."""
+    """Create a ledger with a mocked database backend."""
     self.database = Mock()
-    self.owe = Owe(self.database)
+    self.ledger = Ledger(self.database)
 
   def test_get_users_returns_all_users_by_default(self) -> None:
     """Ensure user lookup delegates to the database without a filter."""
@@ -80,7 +80,7 @@ class OweTests(unittest.TestCase):
     ]
     self.database.get_users.return_value = users
 
-    result = self.owe.get_users()
+    result = self.ledger.get_users()
 
     assert result == users
     self.database.get_users.assert_called_once_with(active_only=False)
@@ -94,7 +94,7 @@ class OweTests(unittest.TestCase):
     ]
     self.database.get_users.return_value = users
 
-    result = self.owe.get_users(active_only=True)
+    result = self.ledger.get_users(active_only=True)
 
     assert result == users
     self.database.get_users.assert_called_once_with(active_only=True)
@@ -103,7 +103,7 @@ class OweTests(unittest.TestCase):
     """Ensure add_user delegates user insertion to the database."""
     user = User(id="new", name="New User")
 
-    self.owe.add_user(user)
+    self.ledger.add_user(user)
 
     self.database.add_user.assert_called_once_with(user)
 
@@ -113,7 +113,7 @@ class OweTests(unittest.TestCase):
     """Ensure set_user_active forwards arguments and returns row count."""
     self.database.set_user_active.return_value = 1
 
-    count = self.owe.set_user_active(
+    count = self.ledger.set_user_active(
       "user",
       active=False,
     )
@@ -131,7 +131,7 @@ class OweTests(unittest.TestCase):
     records = [make_record(1)]
     self.database.get_records.return_value = records
 
-    result = self.owe.get_records()
+    result = self.ledger.get_records()
 
     assert result == records
     self.database.get_records.assert_called_once_with(active_only=False)
@@ -143,7 +143,7 @@ class OweTests(unittest.TestCase):
     all_records = [make_record(1), make_record(2), make_record(4)]
     self.database.get_records.return_value = all_records
 
-    selected = self.owe.get_records_by_ids([4, 1])
+    selected = self.ledger.get_records_by_ids([4, 1])
 
     assert selected == [all_records[0], all_records[2]]
     self.database.get_records.assert_called_once_with(active_only=False)
@@ -159,7 +159,7 @@ class OweTests(unittest.TestCase):
       remarks="Dinner",
     )
 
-    inserted_records = self.owe.add_records(record)
+    inserted_records = self.ledger.add_records(record)
 
     self.database.add_records.assert_called_once_with(inserted_records)
     assert [r.amount for r in inserted_records] == [51, 51]
@@ -179,7 +179,7 @@ class OweTests(unittest.TestCase):
       remarks="Dinner",
     )
 
-    inserted_records = self.owe.add_records(record)
+    inserted_records = self.ledger.add_records(record)
 
     self.database.add_records.assert_called_once_with(inserted_records)
     assert [r.amount for r in inserted_records] == [34, 34]
@@ -200,7 +200,7 @@ class OweTests(unittest.TestCase):
     )
 
     with pytest.raises(ValueError, match="Borrowers must be unique"):
-      self.owe.add_records(record)
+      self.ledger.add_records(record)
 
     self.database.add_records.assert_not_called()
 
@@ -216,13 +216,13 @@ class OweTests(unittest.TestCase):
     )
 
     with pytest.raises(ValueError, match="must differ from the lender"):
-      self.owe.add_records(record)
+      self.ledger.add_records(record)
 
     self.database.add_records.assert_not_called()
 
   def test_set_records_active_updates_database(self) -> None:
     """Ensure set_records_active delegates status updates to the database."""
-    self.owe.set_records_active([3, 7], active=False)
+    self.ledger.set_records_active([3, 7], active=False)
 
     self.database.set_records_active.assert_called_once_with(
       [3, 7], active=False
@@ -239,7 +239,7 @@ class OweTests(unittest.TestCase):
     }
     self.database.get_net_balances.return_value = balances
 
-    summary = self.owe.get_summary()
+    summary = self.ledger.get_summary()
 
     assert summary == [
       SummaryTransaction(
@@ -275,7 +275,7 @@ class OweTests(unittest.TestCase):
     }
     self.database.get_net_balances.return_value = balances
 
-    summary = self.owe.get_summary()
+    summary = self.ledger.get_summary()
 
     assert len(summary) == optimal_transaction_count
     assert_summary_settles_balances(summary, balances)
@@ -291,7 +291,7 @@ class OweTests(unittest.TestCase):
     }
     self.database.get_net_balances.return_value = balances
 
-    summary = self.owe.get_summary()
+    summary = self.ledger.get_summary()
 
     assert summary == [
       SummaryTransaction(
@@ -307,7 +307,7 @@ class OweTests(unittest.TestCase):
     """Ensure summary is empty when no balances are outstanding."""
     self.database.get_net_balances.return_value = {}
 
-    summary = self.owe.get_summary()
+    summary = self.ledger.get_summary()
 
     assert summary == []
     self.database.get_net_balances.assert_called_once_with()

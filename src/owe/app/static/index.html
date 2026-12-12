@@ -3,6 +3,13 @@
 
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    connect-src 'self' https://cdnjs.cloudflare.com;
+    script-src 'self' https://cdnjs.cloudflare.com;
+    style-src 'self' https://cdnjs.cloudflare.com;
+    img-src 'self' data:;
+  ">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Owe</title>
 

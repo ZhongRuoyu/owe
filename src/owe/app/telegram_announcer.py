@@ -1,35 +1,106 @@
 # Copyright (c) 2024 - 2026 Ruoyu Zhong
 # SPDX-License-Identifier: MIT
 
-from logging import Logger
-
-from telegram import Bot
-from telegram.error import TelegramError
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from http.client import HTTPException
+from typing import Self
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from owe import Record, User
 
+from .config import Config
+
+logger = logging.getLogger(__name__)
+WORKER_SEND_TIMEOUT = 10
+STANDALONE_SEND_TIMEOUT = 5
+TelegramPost = Callable[[str, str], Awaitable[bytes | None]]
+WaitUntil = Callable[[asyncio.Task[None]], None]
+
+
+class _NoRedirects(HTTPRedirectHandler):
+  def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+    """Leave redirect responses to the HTTP error handler."""
+
+
+def _post_standalone_sync(url: str, body: str) -> bytes | None:
+  """POST to Telegram with the standard library HTTP client."""
+  # The announcer supplies a fixed HTTPS origin, and redirects are disabled.
+  request = Request(  # noqa: S310
+    url,
+    data=body.encode(),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+  )
+  try:
+    with build_opener(_NoRedirects()).open(
+      request, timeout=STANDALONE_SEND_TIMEOUT
+    ) as response:
+      return response.read()
+  except HTTPError as error:
+    error.close()
+    return None
+
+
+async def _post_standalone(url: str, body: str) -> bytes | None:
+  """Keep blocking network I/O off the standalone server's event loop."""
+  return await asyncio.to_thread(_post_standalone_sync, url, body)
+
 
 class TelegramAnnouncer:
-  """Send Owe notifications to a Telegram chat."""
-
-  _bot: Bot
-  _chat_id: str
-  _currency: str
-  _logger: Logger | None
+  """Format ledger updates and deliver them using the configured transport."""
 
   def __init__(
-    self,
-    *,
-    bot_token: str,
-    chat_id: str,
-    currency: str,
-    logger: Logger | None = None,
+    self, currency: str, send_message: Callable[[str], Awaitable[None]]
   ) -> None:
-    """Initialize the announcer with required Telegram settings."""
-    self._bot = Bot(token=bot_token)
-    self._chat_id = chat_id
+    """Use the given currency and asynchronous Telegram message sender."""
     self._currency = currency
-    self._logger = logger
+    self._post_message = send_message
+
+  @classmethod
+  def from_config(
+    cls,
+    config: Config,
+    *,
+    post: TelegramPost | None = None,
+    wait_until: WaitUntil | None = None,
+  ) -> Self | None:
+    """Create a sender when configured, optionally using Worker wait_until."""
+    if not (config.telegram_bot_token and config.telegram_chat_id):
+      return None
+
+    token = quote(config.telegram_bot_token, safe=":")
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    chat_id = config.telegram_chat_id
+    post = _post_standalone if post is None else post
+    timeout = WORKER_SEND_TIMEOUT if wait_until is not None else None
+
+    async def send(message: str) -> None:
+      body = json.dumps({"chat_id": chat_id, "text": message})
+      try:
+        async with asyncio.timeout(timeout):
+          response = await post(url, body)
+        result = None if response is None else json.loads(response)
+        if isinstance(result, dict) and result.get("ok") is True:
+          return
+      except (OSError, HTTPException, ValueError):
+        # A transport or response error can include the bot token.
+        pass
+      logger.warning("Telegram notification failed")
+
+    if wait_until is None:
+      return cls(config.currency, send)
+
+    async def schedule(message: str) -> None:
+      # The Workers ASGI adapter waits for FastAPI's background tasks before
+      # returning JSON. Register the actual send with the request lifetime.
+      wait_until(asyncio.create_task(send(message)))
+
+    return cls(config.currency, schedule)
 
   async def announce_records(
     self,
@@ -100,14 +171,6 @@ class TelegramAnnouncer:
     for record in records:
       message += f"- {self._record_message(record, users_by_id)}\n"
     return message
-
-  async def _post_message(self, message: str) -> None:
-    """Send a message to a Telegram chat and log failures."""
-    try:
-      await self._bot.send_message(chat_id=self._chat_id, text=message)
-    except TelegramError:
-      if self._logger:
-        self._logger.exception("Telegram notification failed")
 
   def _record_message(
     self,

@@ -10,11 +10,8 @@ from .summary_transaction import SummaryTransaction
 from .user import User
 
 
-class Owe:
-  """
-  The Owe bill splitter and tracker interface for retrieving and managing its
-  users, records, and summaries.
-  """
+class Ledger:
+  """Manage the users, records, and settlement summaries for one ledger."""
 
   _database: Database
   _logger: Logger | None
@@ -93,8 +90,8 @@ class Owe:
       raise ValueError(msg)
 
     transactions: list[SummaryTransaction] = []
-    for group in Owe._zero_sum_groups(balances):
-      transactions.extend(Owe._settle_zero_sum_group(group))
+    for group in Ledger._zero_sum_groups(balances):
+      transactions.extend(Ledger._settle_zero_sum_group(group))
 
     return transactions
 
@@ -104,7 +101,7 @@ class Owe:
   ) -> list[list[tuple[str, int]]]:
     """Partition balances into the most possible zero-sum groups."""
     amounts = [amount for _, amount in balances]
-    masks = Owe._zero_sum_group_masks(amounts)
+    masks = Ledger._zero_sum_group_masks(amounts)
     return [
       [balances[index] for index in range(len(balances)) if mask & (1 << index)]
       for mask in masks

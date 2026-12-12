@@ -5,6 +5,7 @@ import logging
 from html import escape
 
 from fastapi import (
+  APIRouter,
   BackgroundTasks,
   FastAPI,
   Request,
@@ -15,11 +16,11 @@ from fastapi.responses import JSONResponse
 
 from owe import (
   AggregatedRecord,
+  Database,
   DatabaseError,
-  Owe,
+  Ledger,
   RecordNotFoundError,
   RecordType,
-  SqliteDatabase,
 )
 
 from .config import Config
@@ -40,7 +41,7 @@ from .schema import (
 from .telegram_announcer import TelegramAnnouncer
 
 CONFIG_STATE_KEY = "config"
-OWE_SERVICE_STATE_KEY = "owe_service"
+LEDGER_STATE_KEY = "ledger"
 TELEGRAM_ANNOUNCER_STATE_KEY = "telegram_announcer"
 
 logger = logging.getLogger(__name__)
@@ -81,12 +82,12 @@ def _app_config(request: Request) -> Config:
   return config
 
 
-def _app_owe(request: Request) -> Owe:
-  """Return the Owe service bound to the current app instance."""
-  owe_service = getattr(request.app.state, OWE_SERVICE_STATE_KEY, None)
-  if not isinstance(owe_service, Owe):
+def _app_ledger(request: Request) -> Ledger:
+  """Return the ledger bound to the current app instance."""
+  ledger = getattr(request.app.state, LEDGER_STATE_KEY, None)
+  if not isinstance(ledger, Ledger):
     raise AppServiceTypeError
-  return owe_service
+  return ledger
 
 
 def _app_telegram_announcer(request: Request) -> TelegramAnnouncer | None:
@@ -109,6 +110,11 @@ def _get_requester(request: Request) -> str:
     if user_id:
       return user_id
 
+  if config.client_ip_header and (
+    ip := request.headers.get(config.client_ip_header)
+  ):
+    return ip
+
   trust_proxy = config.trust_proxy
   if trust_proxy:
     x_forwarded_for = request.headers.get("X-Forwarded-For")
@@ -121,36 +127,22 @@ def _get_requester(request: Request) -> str:
   return "unknown"
 
 
-def init(app: FastAPI, config: Config) -> None:
-  """Initialize logging, schema, and API-level services."""
-  setattr(app.state, CONFIG_STATE_KEY, config)
-
-  database = SqliteDatabase(config.database_path, create=True)
-  database.init()
-  owe_service = Owe(database, logger=logger)
-  setattr(app.state, OWE_SERVICE_STATE_KEY, owe_service)
-
-  bot_token = config.telegram_bot_token
-  chat_id = config.telegram_chat_id
-  if bot_token and chat_id:
-    telegram_announcer = TelegramAnnouncer(
-      bot_token=bot_token,
-      chat_id=chat_id,
-      currency=config.currency,
-    )
-  else:
-    telegram_announcer = None
-  setattr(app.state, TELEGRAM_ANNOUNCER_STATE_KEY, telegram_announcer)
+router = APIRouter()
 
 
-api = FastAPI(
-  docs_url=None,
-  redoc_url=None,
-  openapi_url=None,
-)
+def create_api(
+  config: Config, database: Database, announcer: TelegramAnnouncer | None
+) -> FastAPI:
+  """Create an API instance whose services belong to this deployment."""
+  api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+  setattr(api.state, CONFIG_STATE_KEY, config)
+  setattr(api.state, LEDGER_STATE_KEY, Ledger(database, logger=logger))
+  setattr(api.state, TELEGRAM_ANNOUNCER_STATE_KEY, announcer)
+  api.exception_handler(APIError)(api_error_handler)
+  api.include_router(router)
+  return api
 
 
-@api.exception_handler(APIError)
 async def api_error_handler(_request: Request, error: APIError) -> Response:
   """
   Handle expected API errors by returning the specified status code and message.
@@ -162,7 +154,7 @@ async def api_error_handler(_request: Request, error: APIError) -> Response:
   )
 
 
-@api.get("/config")
+@router.get("/config")
 async def get_config(request: Request) -> GetConfigResponse:
   """Return client-facing configuration values."""
   return GetConfigResponse(
@@ -170,11 +162,11 @@ async def get_config(request: Request) -> GetConfigResponse:
   )
 
 
-@api.get("/users")
+@router.get("/users")
 async def get_users(request: Request) -> GetUsersResponse:
   """Return active users."""
   try:
-    users = _app_owe(request).get_users(active_only=True)
+    users = _app_ledger(request).get_users(active_only=True)
   except DatabaseError:
     logger.exception("Database error in get_users")
     raise APIDatabaseError from None
@@ -184,11 +176,11 @@ async def get_users(request: Request) -> GetUsersResponse:
   )
 
 
-@api.get("/records")
+@router.get("/records")
 async def get_records(request: Request) -> GetRecordsResponse:
   """Return all records."""
   try:
-    records = _app_owe(request).get_records()
+    records = _app_ledger(request).get_records()
   except DatabaseError:
     logger.exception("Database error in get_records")
     raise APIDatabaseError from None
@@ -218,16 +210,16 @@ def _validate_add_records_request(
   return None
 
 
-@api.post("/records")
+@router.post("/records")
 async def add_records(
   request: Request,
   body: AddRecordsRequest,
   background_tasks: BackgroundTasks,
 ) -> AddRecordsResponse:
   """Create an aggregated record and persist its split entries."""
-  owe_service = _app_owe(request)
+  ledger = _app_ledger(request)
   try:
-    users = owe_service.get_users(active_only=True)
+    users = ledger.get_users(active_only=True)
   except DatabaseError:
     logger.exception("Database error in add_records")
     raise APIDatabaseError from None
@@ -246,7 +238,7 @@ async def add_records(
     remarks=body.remarks,
   )
   try:
-    records = owe_service.add_records(record)
+    records = ledger.add_records(record)
   except ValueError as error:
     raise APIError(str(error), status.HTTP_400_BAD_REQUEST) from None
   except DatabaseError:
@@ -263,16 +255,16 @@ async def add_records(
   )
 
 
-@api.patch("/records/status")
+@router.patch("/records/status")
 async def set_records_active(
   request: Request,
   body: SetRecordsActiveRequest,
   background_tasks: BackgroundTasks,
 ) -> SetRecordsActiveResponse:
   """Update the active flag for a batch of records."""
-  owe_service = _app_owe(request)
+  ledger = _app_ledger(request)
   try:
-    owe_service.set_records_active(body.ids, active=body.active)
+    ledger.set_records_active(body.ids, active=body.active)
   except RecordNotFoundError as error:
     raise APIError(str(error), status.HTTP_404_NOT_FOUND) from None
   except DatabaseError:
@@ -282,8 +274,8 @@ async def set_records_active(
   announcer = _app_telegram_announcer(request)
   if announcer:
     try:
-      records = owe_service.get_records_by_ids(body.ids)
-      users = owe_service.get_users()
+      records = ledger.get_records_by_ids(body.ids)
+      users = ledger.get_users()
     except DatabaseError:
       logger.exception("Database error in set_records_active")
       raise APIDatabaseError from None
@@ -300,11 +292,11 @@ async def set_records_active(
   return SetRecordsActiveResponse(success=True)
 
 
-@api.get("/summary")
+@router.get("/summary")
 async def get_summary(request: Request) -> GetSummaryResponse:
   """Return settlement transactions computed from net balances."""
   try:
-    result = _app_owe(request).get_summary()
+    result = _app_ledger(request).get_summary()
   except DatabaseError:
     logger.exception("Database error in get_summary")
     raise APIDatabaseError from None

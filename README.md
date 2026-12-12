@@ -171,6 +171,8 @@ The application can be configured with the following environment variables:
   serve the API at the specified URL prefix without the web user interface;
   if unset, the server will serve a web user interface at the URL prefix, and
   the API will be available under the `/api` subpath of the URL prefix.
+  For Workers, also configure assets as described
+  [below](#running-the-web-server-on-cloudflare-workers).
   Default: unset (i.e. serve the web UI).
 - `OWE_LOG_LEVEL`: Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`,
   `CRITICAL`).
@@ -186,6 +188,11 @@ The application can be configured with the following environment variables:
   user by their email address.
   When unset, the remote IP address will be used to identify the user instead.
   Default: unset.
+- `OWE_CLIENT_IP_HEADER` names the header a trusted proxy overwrites with the
+  client IP address.
+  It takes precedence over `X-Forwarded-For` when no user ID is present.
+  The standalone default is unset.
+  The Worker configuration sets it to `CF-Connecting-IP`.
 - `OWE_TRUST_PROXY`: Whether to trust the `X-Forwarded-For` header for the
   remote IP address.
   This should be set to a non-empty value (e.g., `true`) when running behind a
@@ -228,16 +235,40 @@ IP address otherwise.
 
 ### Running the web server with Docker
 
-The Docker image includes the Uvicorn ASGI server, which you can use to run the
-application in production:
+The Docker image starts Uvicorn on port 8000 by default.
 
 ```sh
-docker run -d \
-  -p 8000:8000 \
-  -v "$PWD/owe.db":/owe.db \
-  -e OWE_CURRENCY=USD \
-  zhongruoyu/owe \
-  uvicorn --factory owe.app:create_app --host 0.0.0.0 --port 8000 --workers 4
+docker run -d -p 8000:8000 -v "$PWD/owe.db":/owe.db zhongruoyu/owe
+```
+
+### Running the web server on Cloudflare Workers
+
+The Worker serves the same web UI and API and stores the ledger in a
+SQLite-backed Durable Object.
+Configure the hostname in [wrangler.toml](wrangler.toml) and protect it
+with a service such as
+[Cloudflare Access](https://www.cloudflare.com/products/access/).
+Use Worker variables and secrets for the
+[application settings](#environment-variables).
+The first API request initializes the ledger tables.
+Manage users for a deployed Worker through
+[Durable Objects Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/)
+in the `default` object of the `LedgerDurableObject` namespace.
+
+For a deployment under a URL prefix, set
+[`assets.base_path`](https://developers.cloudflare.com/workers/static-assets/routing/advanced/serving-a-subdirectory/)
+to match `OWE_URL_PREFIX`.
+For an API-only deployment, omit the `[assets]` section and set
+`OWE_API_ONLY = "1"` under `[vars]`.
+
+With uv and Node.js installed, run either command from the repository root.
+
+```sh
+# Run locally
+uvx --from workers-py pywrangler dev --local
+
+# Deploy to Cloudflare
+uvx --from workers-py pywrangler deploy
 ```
 
 ## License

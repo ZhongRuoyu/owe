@@ -10,7 +10,6 @@ requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.136.3",
   "pydantic>=2.13.4",
-  "python-telegram-bot>=22.7",
   "starlette>=1.2.1",
 ]
 keywords = [
@@ -48,6 +47,7 @@ dev = [
   { include-group = "lint" },
   { include-group = "test" },
   { include-group = "fastapi-dev" },
+  { include-group = "workers" },
 ]
 lint = [
   "ruff>=0.15.14",
@@ -59,6 +59,10 @@ test = [
 fastapi-dev = [
   "fastapi-cli>=0.0.24",
 ]
+workers = [
+  "workers-py>=1.17.9",
+  "workers-runtime-sdk>=1.9.7",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.16,<0.14"]
@@ -66,3 +70,8 @@ build-backend = "uv_build"
 
 [tool.uv]
 exclude-newer = "P7D"
+
+[[tool.ty.overrides]]
+include = ["src/worker.py"]
+# Only the Worker environment provides Cloudflare's SDK.
+analysis.allowed-unresolved-imports = ["workers"]

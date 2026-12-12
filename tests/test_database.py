@@ -2,11 +2,16 @@
 # SPDX-License-Identifier: MIT
 
 import datetime as dt
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from owe import (
+  Database,
   DatabaseConnectionError,
   DatabaseIntegrityError,
   Record,
@@ -17,16 +22,86 @@ from owe import (
   UserAlreadyExistsError,
   UserNotFoundError,
 )
+from owe.durable_object_database import DurableObjectDatabase
 
 
-def create_database(database_path: Path) -> SqliteDatabase:
-  """Create and initialize a test database."""
-  database = SqliteDatabase(database_path, create=True)
-  database.init()
-  return database
+class BindingCursor:
+  """Emulate the Python Workers SDK conversion of SQL result rows."""
+
+  def __init__(self, cursor: sqlite3.Cursor) -> None:
+    self._rows = [dict(row) for row in cursor]
+
+  def toArray(self) -> list[dict[str, Any]]:  # noqa: N802 - Workers API
+    """Return rows as they would arrive through the JavaScript binding."""
+    return [
+      {
+        key: int(float(value)) if isinstance(value, int) else value
+        for key, value in row.items()
+      }
+      for row in self._rows
+    ]
 
 
-def add_users(database: SqliteDatabase) -> None:
+class BindingStorage:
+  """Model synchronous Durable Object transactions using a local database."""
+
+  def __init__(self, connection: sqlite3.Connection) -> None:
+    self._connection = connection
+    self._connection.row_factory = sqlite3.Row
+    self._connection.execute("PRAGMA foreign_keys = ON")
+
+  @property
+  def sql(self) -> "BindingStorage":
+    """Expose the SQL interface on the storage binding."""
+    return self
+
+  def exec(self, query: str, *bindings: str | int | None) -> BindingCursor:
+    """Execute one SQL statement, reporting database errors like workerd."""
+    try:
+      return BindingCursor(self._connection.execute(query, bindings))
+    except sqlite3.Error as error:
+      msg = f"{error}: {error.sqlite_errorname}"
+      raise RuntimeError(msg) from error
+
+  def transactionSync(  # noqa: N802 - Workers API
+    self,
+    callback: Callable[[], None],
+  ) -> None:
+    """Roll back on exception, simulating type loss across the JS boundary."""
+    self._connection.execute("BEGIN")
+    try:
+      callback()
+    except Exception as error:
+      self._connection.rollback()
+      msg = "Python callback failed"
+      raise RuntimeError(msg) from error
+    self._connection.commit()
+
+
+@pytest.fixture
+def durable_database(database_path: Path) -> Iterator[DurableObjectDatabase]:
+  """Create an initialized SQLite-backed test storage binding."""
+  with closing(sqlite3.connect(database_path, isolation_level=None)) as conn:
+    db = DurableObjectDatabase(BindingStorage(conn))
+    db.init()
+    yield db
+
+
+@pytest.fixture(params=["sqlite", "durable-object"])
+def database(
+  database_path: Path,
+  request: pytest.FixtureRequest,
+) -> Iterator[Database]:
+  """Run the ledger contract against both SQLite interfaces."""
+  if request.param == "sqlite":
+    db = SqliteDatabase(database_path, create=True)
+    db.init()
+    yield db
+  else:
+    yield request.getfixturevalue("durable_database")
+
+
+def add_users(database: Database) -> None:
   """Insert a deterministic set of users."""
   database.add_user(User(id="alice", name="Alice"))
   database.add_user(User(id="bob", name="Bob"))
@@ -55,10 +130,8 @@ def make_record(
   )
 
 
-def test_init_creates_empty_database(database_path: Path) -> None:
+def test_init_creates_empty_database(database: Database) -> None:
   """Ensure schema initialization creates readable empty tables."""
-  database = create_database(database_path)
-
   assert database.get_users() == []
   assert database.get_records() == []
   assert database.get_net_balances() == {}
@@ -74,9 +147,8 @@ def test_open_missing_database_without_create_fails(
     database.get_users()
 
 
-def test_add_and_get_users_orders_by_name(database_path: Path) -> None:
+def test_add_and_get_users_orders_by_name(database: Database) -> None:
   """Ensure users are persisted and ordered by display name."""
-  database = create_database(database_path)
   database.add_user(User(id="charlie", name="Charlie"))
   database.add_user(User(id="alice", name="Alice"))
   database.add_user(User(id="bob", name="Bob", active=False))
@@ -91,9 +163,8 @@ def test_add_and_get_users_orders_by_name(database_path: Path) -> None:
   ]
 
 
-def test_add_user_rejects_duplicate_id_or_name(database_path: Path) -> None:
+def test_add_user_rejects_duplicate_id_or_name(database: Database) -> None:
   """Ensure user uniqueness constraints are surfaced as domain errors."""
-  database = create_database(database_path)
   database.add_user(User(id="alice", name="Alice"))
 
   with pytest.raises(UserAlreadyExistsError):
@@ -103,10 +174,9 @@ def test_add_user_rejects_duplicate_id_or_name(database_path: Path) -> None:
 
 
 def test_set_user_active_updates_and_rejects_missing_user(
-  database_path: Path,
+  database: Database,
 ) -> None:
   """Ensure user activation updates rows and reports missing users."""
-  database = create_database(database_path)
   database.add_user(User(id="alice", name="Alice"))
   expected_count = 1
 
@@ -121,10 +191,9 @@ def test_set_user_active_updates_and_rejects_missing_user(
 
 
 def test_add_records_assigns_ids_and_round_trips_fields(
-  database_path: Path,
+  database: Database,
 ) -> None:
   """Ensure records are inserted with generated IDs and preserved fields."""
-  database = create_database(database_path)
   add_users(database)
   expected_first_record_id = 1
   expected_second_record_id = 2
@@ -164,12 +233,12 @@ def test_add_records_assigns_ids_and_round_trips_fields(
 
 
 def test_add_records_rolls_back_on_constraint_violation(
-  database_path: Path,
+  database: Database,
 ) -> None:
   """Ensure invalid record batches do not partially insert."""
-  database = create_database(database_path)
-  database.add_user(User(id="alice", name="Alice"))
+  add_users(database)
   records = [
+    make_record(lender="alice", borrower="bob"),
     make_record(lender="alice", borrower="missing"),
     make_record(lender="alice", borrower="alice"),
   ]
@@ -181,9 +250,8 @@ def test_add_records_rolls_back_on_constraint_violation(
   assert all(record.id is None for record in records)
 
 
-def test_get_records_filters_active_records(database_path: Path) -> None:
+def test_get_records_filters_active_records(database: Database) -> None:
   """Ensure inactive records are returned only when requested."""
-  database = create_database(database_path)
   add_users(database)
   expected_first_record_id = 1
   expected_second_record_id = 2
@@ -202,9 +270,8 @@ def test_get_records_filters_active_records(database_path: Path) -> None:
   ]
 
 
-def test_set_records_active_updates_batch(database_path: Path) -> None:
+def test_set_records_active_updates_batch(database: Database) -> None:
   """Ensure batch record status updates return affected row counts."""
-  database = create_database(database_path)
   add_users(database)
   first_record_id = 1
   second_record_id = 2
@@ -228,10 +295,9 @@ def test_set_records_active_updates_batch(database_path: Path) -> None:
 
 
 def test_set_records_active_rejects_missing_ids_and_rolls_back(
-  database_path: Path,
+  database: Database,
 ) -> None:
   """Ensure missing record IDs reject the whole status update."""
-  database = create_database(database_path)
   add_users(database)
   first_record_id = 1
   missing_record_id = 3
@@ -246,9 +312,8 @@ def test_set_records_active_rejects_missing_ids_and_rolls_back(
   assert database.get_records()[0].active is True
 
 
-def test_get_net_balances_uses_active_records_only(database_path: Path) -> None:
+def test_get_net_balances_uses_active_records_only(database: Database) -> None:
   """Ensure balances include only active records."""
-  database = create_database(database_path)
   add_users(database)
   dinner_amount = 100
   taxi_amount = 30
@@ -276,9 +341,11 @@ def test_get_net_balances_uses_active_records_only(database_path: Path) -> None:
   }
 
 
-def test_database_persists_rows_across_instances(database_path: Path) -> None:
+def test_database_persists_rows_across_instances(
+  database: Database,
+  database_path: Path,
+) -> None:
   """Ensure data can be read through a new database instance."""
-  database = create_database(database_path)
   add_users(database)
   expected_record_count = 1
   database.add_records([make_record()])
@@ -291,3 +358,12 @@ def test_database_persists_rows_across_instances(database_path: Path) -> None:
     User(id="carol", name="Carol"),
   ]
   assert len(reopened_database.get_records()) == expected_record_count
+
+
+def test_exact_integer_amounts(database: Database) -> None:
+  """Keep cents exactly representable across the JavaScript boundary."""
+  add_users(database)
+  amount = (1 << 53) + 1
+  database.add_records([make_record(amount=amount)])
+  assert database.get_records()[0].amount == amount
+  assert database.get_net_balances() == {"alice": amount, "bob": -amount}
