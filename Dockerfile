@@ -33,4 +33,8 @@ FROM python:"$PYTHON_VERSION-alpine"
 
 COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
+ENV UVICORN_FACTORY=1
+ENV UVICORN_HOST=0.0.0.0
+ENV UVICORN_PORT=8000
+EXPOSE 8000
 CMD [ "uvicorn", "owe.app:create_app" ]
