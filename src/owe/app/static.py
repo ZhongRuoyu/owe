@@ -32,6 +32,6 @@ async def dispatch(
     "connect-src 'self' https://cdnjs.cloudflare.com; "
     "script-src 'self' https://cdnjs.cloudflare.com; "
     "style-src 'self' https://cdnjs.cloudflare.com; "
-    "img-src 'self' data:; "
+    "img-src 'self' data:;"
   )
   return response
