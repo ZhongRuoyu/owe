@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from starlette import status
@@ -217,6 +218,21 @@ def test_get_records_returns_active_and_inactive_records(
   assert [record["amount"] for record in response_records] == [100, 40]
   assert response.headers["content-type"] == "application/json"
   assert response_records[0]["created_at"] == "2026-06-08T12:30:00Z"
+
+
+def test_add_and_get_records_share_millisecond_timestamp(
+  client: TestClient,
+) -> None:
+  """Truncate creation time to the milliseconds preserved by the database."""
+  with patch("owe.record.dt") as clock:
+    clock.datetime.now.return_value = dt.datetime.fromisoformat(
+      "2026-06-08T12:30:00.123987Z"
+    )
+    created = client.post("/records", json=record_body()).json()["records"][0]
+
+  fetched = client.get("/records").json()["records"][0]
+  assert created["created_at"] == "2026-06-08T12:30:00.123000Z"
+  assert fetched["created_at"] == created["created_at"]
 
 
 def test_add_records_accepts_json_without_remarks(

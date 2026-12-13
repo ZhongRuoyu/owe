@@ -148,7 +148,9 @@ class AggregatedRecord:
     """Split an aggregated record into per-borrower ``Record`` entries."""
     self._validate_borrowers()
     each_amount = self._ceildiv(self.amount, len(self.borrowers))
-    created_at = dt.datetime.now(tz=dt.UTC)
+    # Match the database's millisecond precision before returning the records.
+    now = dt.datetime.now(tz=dt.UTC)
+    created_at = now.replace(microsecond=now.microsecond // 1000 * 1000)
     return [
       Record(
         type=self.type,
