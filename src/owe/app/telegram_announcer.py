@@ -96,8 +96,7 @@ class TelegramAnnouncer:
       return cls(config.currency, send)
 
     async def schedule(message: str) -> None:
-      # The Workers ASGI adapter waits for FastAPI's background tasks before
-      # returning JSON. Register the actual send with the request lifetime.
+      # Let the ASGI response finish while the Worker keeps the send alive.
       wait_until(asyncio.create_task(send(message)))
 
     return cls(config.currency, schedule)

@@ -8,9 +8,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.136.3",
-  "pydantic>=2.13.4",
-  "starlette>=1.2.1",
+  "pydantic>=2.14.4",
+  "starlette>=1.10.0",
 ]
 keywords = [
   "bill tracking",
@@ -22,7 +21,7 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Environment :: Web Environment",
-  "Framework :: FastAPI",
+  "Framework :: AsyncIO",
   "Intended Audience :: Developers",
   "Intended Audience :: End Users/Desktop",
   "Programming Language :: Python :: 3",
@@ -46,7 +45,6 @@ owe = "owe.cli:main"
 dev = [
   { include-group = "lint" },
   { include-group = "test" },
-  { include-group = "fastapi-dev" },
   { include-group = "workers" },
 ]
 lint = [
@@ -54,10 +52,8 @@ lint = [
   "ty>=0.0.39",
 ]
 test = [
+  "httpx2>=2.18.0",
   "pytest>=9.0.3",
-]
-fastapi-dev = [
-  "fastapi-cli>=0.0.24",
 ]
 workers = [
   "workers-py>=1.17.9",

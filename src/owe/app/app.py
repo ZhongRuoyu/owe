@@ -4,20 +4,20 @@
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.applications import Starlette
+from starlette.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 
 from owe import Database, SqliteDatabase
 
-from .api import create_api
+from .api import API
 from .config import Config, load_config
 from .redacting_filter import RedactingFilter
 from .telegram_announcer import TelegramAnnouncer, TelegramPost, WaitUntil
 
 
-def create_app() -> FastAPI:
-  """Create and configure the FastAPI application instance."""
+def create_app() -> Starlette:
+  """Create the standalone ASGI application from environment settings."""
   config = load_config()
   database = SqliteDatabase(config.database_path, create=True)
   return build_app(config, database)
@@ -30,7 +30,7 @@ def build_app(
   serve_static: bool = True,
   telegram_post: TelegramPost | None = None,
   wait_until: WaitUntil | None = None,
-) -> FastAPI:
+) -> Starlette:
   """Initialize a database and serve the API with optional local assets."""
   logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -47,12 +47,8 @@ def build_app(
   announcer = TelegramAnnouncer.from_config(
     config, post=telegram_post, wait_until=wait_until
   )
-  api = create_api(config, database, announcer)
-  app = FastAPI(
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
-  )
+  api = API(config, database, announcer)
+  app = Starlette()
   if config.api_only:
     app.mount(config.url_prefix, api)
     app.add_middleware(

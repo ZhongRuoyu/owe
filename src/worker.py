@@ -5,7 +5,7 @@ from functools import cached_property
 from http import HTTPMethod, HTTPStatus
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from starlette.applications import Starlette
 from workers import (
   DurableObject,
   Request,
@@ -37,7 +37,7 @@ class LedgerDurableObject(DurableObject):
   """Run the shared API alongside its persistent SQLite database."""
 
   @cached_property
-  def _app(self) -> FastAPI:
+  def _app(self) -> Starlette:
     config = load_config(get=lambda name: getattr(self.env, name, None))
     db = DurableObjectDatabase(self.ctx.storage)
     return build_app(

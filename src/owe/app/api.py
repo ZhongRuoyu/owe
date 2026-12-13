@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: MIT
 
 import logging
+from collections.abc import Mapping
 from html import escape
+from typing import TypeVar
 
-from fastapi import (
-  APIRouter,
-  BackgroundTasks,
-  FastAPI,
-  Request,
-  Response,
-  status,
-)
-from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ValidationError
+from starlette import status
+from starlette.applications import Starlette
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.endpoints import HTTPEndpoint
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 
 from owe import (
   AggregatedRecord,
@@ -20,7 +23,6 @@ from owe import (
   DatabaseError,
   Ledger,
   RecordNotFoundError,
-  RecordType,
 )
 
 from .config import Config
@@ -32,7 +34,6 @@ from .schema import (
   GetRecordsResponse,
   GetSummaryResponse,
   GetUsersResponse,
-  Record,
   SetRecordsActiveRequest,
   SetRecordsActiveResponse,
   SummaryTransaction,
@@ -40,270 +41,236 @@ from .schema import (
 )
 from .telegram_announcer import TelegramAnnouncer
 
-CONFIG_STATE_KEY = "config"
-LEDGER_STATE_KEY = "ledger"
-TELEGRAM_ANNOUNCER_STATE_KEY = "telegram_announcer"
-
 logger = logging.getLogger(__name__)
 
-
-class AppServiceTypeError(TypeError):
-  """Raised when an app-level service has an unexpected type."""
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
-class APIError(Exception):
-  """Raised for expected API errors with a specific HTTP status code."""
+async def _parse_request(request: Request, model: type[_ModelT]) -> _ModelT:
+  """Require JSON and report the first error without echoing the payload."""
+  content_type = request.headers.get("content-type", "")
+  if content_type.partition(";")[0].strip().lower() != "application/json":
+    raise HTTPException(
+      status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+      detail="Expected Content-Type: application/json",
+    )
+  try:
+    return model.model_validate_json(await request.body())
+  except ValidationError as error:
+    first = error.errors(include_input=False, include_url=False)[0]
+    if first["type"] == "json_invalid":
+      raise HTTPException(
+        status.HTTP_400_BAD_REQUEST, detail="Invalid JSON"
+      ) from None
+    field = ".".join(str(item) for item in first["loc"])
+    message = first["msg"]
+    raise HTTPException(
+      status.HTTP_422_UNPROCESSABLE_CONTENT,
+      detail=f"Invalid {field}: {message}" if field else message,
+    ) from None
 
-  status_code: int
-  message: str
+
+def _json_response(
+  model: BaseModel,
+  *,
+  status_code: int = status.HTTP_200_OK,
+  headers: Mapping[str, str] | None = None,
+  background: BackgroundTask | None = None,
+) -> Response:
+  """Serialize the API model once, using its public field names."""
+  return Response(
+    model.model_dump_json(by_alias=True),
+    media_type="application/json",
+    status_code=status_code,
+    headers=headers,
+    background=background,
+  )
+
+
+async def _api_error(request: Request, error: Exception) -> Response:
+  """Report client errors as JSON and keep database details in the logs."""
+  headers = None
+  if isinstance(error, HTTPException):
+    code = error.status_code
+    message = error.detail
+    headers = error.headers
+  elif isinstance(error, RecordNotFoundError):
+    code = status.HTTP_404_NOT_FOUND
+    message = str(error)
+  elif isinstance(error, DatabaseError):
+    logger.error(
+      "Database error on %s %s",
+      request.method,
+      request.url.path,
+      exc_info=error,
+    )
+    code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    message = "Database error"
+  else:
+    raise error
+  return _json_response(
+    ErrorResponse(error=message), status_code=code, headers=headers
+  )
+
+
+class API(Starlette):
+  """Serve one ledger with its own configuration and notification service."""
 
   def __init__(
     self,
-    message: str,
-    status_code: int = status.HTTP_400_BAD_REQUEST,
+    config: Config,
+    database: Database,
+    announcer: TelegramAnnouncer | None,
   ) -> None:
-    super().__init__(message)
-    self.message = message
-    self.status_code = status_code
-
-
-class APIDatabaseError(APIError):
-  """Raised for expected API errors caused by database issues."""
-
-  def __init__(self, message: str = "Database error") -> None:
-    super().__init__(message, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-
-def _app_config(request: Request) -> Config:
-  """Return the config for the current app instance."""
-  config = getattr(request.app.state, CONFIG_STATE_KEY, None)
-  if not isinstance(config, Config):
-    raise AppServiceTypeError
-  return config
-
-
-def _app_ledger(request: Request) -> Ledger:
-  """Return the ledger bound to the current app instance."""
-  ledger = getattr(request.app.state, LEDGER_STATE_KEY, None)
-  if not isinstance(ledger, Ledger):
-    raise AppServiceTypeError
-  return ledger
-
-
-def _app_telegram_announcer(request: Request) -> TelegramAnnouncer | None:
-  """Return app-level Telegram announcer, or ``None`` when disabled."""
-  announcer = getattr(request.app.state, TELEGRAM_ANNOUNCER_STATE_KEY, None)
-  if announcer is None:
-    return None
-  if not isinstance(announcer, TelegramAnnouncer):
-    raise AppServiceTypeError
-  return announcer
-
-
-def _get_requester(request: Request) -> str:
-  """Return requester identity from configured header or remote address."""
-  config = _app_config(request)
-
-  request_id_header = config.request_id_header
-  if request_id_header:
-    user_id = request.headers.get(request_id_header)
-    if user_id:
-      return user_id
-
-  if config.client_ip_header and (
-    ip := request.headers.get(config.client_ip_header)
-  ):
-    return ip
-
-  trust_proxy = config.trust_proxy
-  if trust_proxy:
-    x_forwarded_for = request.headers.get("X-Forwarded-For")
-    if x_forwarded_for and (ip := x_forwarded_for.split(",")[0].strip()):
-      return ip
-
-  if request.client and request.client.host:
-    return request.client.host
-
-  return "unknown"
-
-
-router = APIRouter()
-
-
-def create_api(
-  config: Config, database: Database, announcer: TelegramAnnouncer | None
-) -> FastAPI:
-  """Create an API instance whose services belong to this deployment."""
-  api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-  setattr(api.state, CONFIG_STATE_KEY, config)
-  setattr(api.state, LEDGER_STATE_KEY, Ledger(database, logger=logger))
-  setattr(api.state, TELEGRAM_ANNOUNCER_STATE_KEY, announcer)
-  api.exception_handler(APIError)(api_error_handler)
-  api.include_router(router)
-  return api
-
-
-async def api_error_handler(_request: Request, error: APIError) -> Response:
-  """
-  Handle expected API errors by returning the specified status code and message.
-  """
-  print(f"API error: {error.message} (status code: {error.status_code})")
-  return JSONResponse(
-    status_code=error.status_code,
-    content=ErrorResponse(error=error.message).model_dump(),
-  )
-
-
-@router.get("/config")
-async def get_config(request: Request) -> GetConfigResponse:
-  """Return client-facing configuration values."""
-  return GetConfigResponse(
-    currency=_app_config(request).currency,
-  )
-
-
-@router.get("/users")
-async def get_users(request: Request) -> GetUsersResponse:
-  """Return active users."""
-  try:
-    users = _app_ledger(request).get_users(active_only=True)
-  except DatabaseError:
-    logger.exception("Database error in get_users")
-    raise APIDatabaseError from None
-  return GetUsersResponse(
-    success=True,
-    users=[User.from_owe_user(user) for user in users],
-  )
-
-
-@router.get("/records")
-async def get_records(request: Request) -> GetRecordsResponse:
-  """Return all records."""
-  try:
-    records = _app_ledger(request).get_records()
-  except DatabaseError:
-    logger.exception("Database error in get_records")
-    raise APIDatabaseError from None
-  return GetRecordsResponse(
-    success=True,
-    records=[Record.from_owe_record(record) for record in records],
-  )
-
-
-def _validate_add_records_request(
-  req: AddRecordsRequest,
-  valid_user_ids: set[str],
-) -> str | None:
-  """Validate add-record user references after model validation."""
-  lender = req.lender
-  borrowers = req.borrowers
-
-  if lender not in valid_user_ids:
-    return f"Unknown lender: {escape(lender)}"
-
-  if unknown_borrowers := set(borrowers) - valid_user_ids:
-    borrowers_str = escape(
-      ", ".join(user_id for user_id in unknown_borrowers),
+    """Bind the routes and their services to this application instance."""
+    super().__init__(
+      routes=[
+        Route("/config", ConfigEndpoint),
+        Route("/users", UsersEndpoint),
+        Route("/records", RecordsEndpoint),
+        Route("/records/status", RecordStatusEndpoint),
+        Route("/summary", SummaryEndpoint),
+      ],
+      exception_handlers={HTTPException: _api_error, DatabaseError: _api_error},
     )
-    return f"Unknown borrower(s): {borrowers_str}"
+    self.config = config
+    self.ledger = Ledger(database, logger=logger)
+    self.announcer = announcer
 
-  return None
+  def _get_requester(self, request: Request) -> str:
+    """Return requester identity from configured headers or remote address."""
+    for header in (self.config.request_id_header, self.config.client_ip_header):
+      if header and (value := request.headers.get(header)):
+        return value
 
+    if self.config.trust_proxy:
+      forwarded = request.headers.get("X-Forwarded-For")
+      if forwarded and (ip := forwarded.split(",")[0].strip()):
+        return ip
 
-@router.post("/records")
-async def add_records(
-  request: Request,
-  body: AddRecordsRequest,
-  background_tasks: BackgroundTasks,
-) -> AddRecordsResponse:
-  """Create an aggregated record and persist its split entries."""
-  ledger = _app_ledger(request)
-  try:
-    users = ledger.get_users(active_only=True)
-  except DatabaseError:
-    logger.exception("Database error in add_records")
-    raise APIDatabaseError from None
+    if request.client and request.client.host:
+      return request.client.host
 
-  valid_user_ids = {user.id for user in users}
-  error = _validate_add_records_request(body, valid_user_ids)
-  if error is not None:
-    raise APIError(error, status.HTTP_400_BAD_REQUEST) from None
+    return "unknown"
 
-  record = AggregatedRecord(
-    type=RecordType(body.type),
-    lender=body.lender,
-    borrowers=body.borrowers,
-    amount=body.amount,
-    created_by=_get_requester(request),
-    remarks=body.remarks,
-  )
-  try:
-    records = ledger.add_records(record)
-  except ValueError as error:
-    raise APIError(str(error), status.HTTP_400_BAD_REQUEST) from None
-  except DatabaseError:
-    logger.exception("Database error in add_records")
-    raise APIDatabaseError from None
+  def add_records(self, request: Request, body: AddRecordsRequest) -> Response:
+    """Create an aggregated record and persist its split entries."""
+    users = self.ledger.get_users(active_only=True)
+    valid_ids = {user.id for user in users}
+    if body.lender not in valid_ids:
+      raise HTTPException(
+        status.HTTP_400_BAD_REQUEST,
+        detail=f"Unknown lender: {escape(body.lender)}",
+      )
+    if unknown := set(body.borrowers) - valid_ids:
+      raise HTTPException(
+        status.HTTP_400_BAD_REQUEST,
+        detail=f"Unknown borrower(s): {escape(', '.join(sorted(unknown)))}",
+      )
 
-  announcer = _app_telegram_announcer(request)
-  if announcer:
-    background_tasks.add_task(announcer.announce_records, records, users)
-
-  return AddRecordsResponse(
-    success=True,
-    records=[Record.from_owe_record(record) for record in records],
-  )
-
-
-@router.patch("/records/status")
-async def set_records_active(
-  request: Request,
-  body: SetRecordsActiveRequest,
-  background_tasks: BackgroundTasks,
-) -> SetRecordsActiveResponse:
-  """Update the active flag for a batch of records."""
-  ledger = _app_ledger(request)
-  try:
-    ledger.set_records_active(body.ids, active=body.active)
-  except RecordNotFoundError as error:
-    raise APIError(str(error), status.HTTP_404_NOT_FOUND) from None
-  except DatabaseError:
-    logger.exception("Database error in set_records_active")
-    raise APIDatabaseError from None
-
-  announcer = _app_telegram_announcer(request)
-  if announcer:
+    record = AggregatedRecord(
+      type=body.type,
+      lender=body.lender,
+      borrowers=body.borrowers,
+      amount=body.amount,
+      created_by=self._get_requester(request),
+      remarks=body.remarks,
+    )
     try:
-      records = ledger.get_records_by_ids(body.ids)
-      users = ledger.get_users()
-    except DatabaseError:
-      logger.exception("Database error in set_records_active")
-      raise APIDatabaseError from None
+      records = self.ledger.add_records(record)
+    except ValueError as error:
+      raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from None
 
-    requester = _get_requester(request)
-    background_tasks.add_task(
-      announcer.announce_record_status_change,
-      records,
-      users,
-      requester,
-      active=body.active,
+    task = None
+    if self.announcer:
+      task = BackgroundTask(self.announcer.announce_records, records, users)
+    return _json_response(
+      AddRecordsResponse.from_records(records), background=task
     )
 
-  return SetRecordsActiveResponse(success=True)
+  def set_records_active(
+    self, request: Request, body: SetRecordsActiveRequest
+  ) -> Response:
+    """Update the active flag for a batch of records."""
+    self.ledger.set_records_active(body.ids, active=body.active)
+
+    task = None
+    if self.announcer:
+      task = BackgroundTask(
+        self.announcer.announce_record_status_change,
+        self.ledger.get_records_by_ids(body.ids),
+        self.ledger.get_users(),
+        self._get_requester(request),
+        active=body.active,
+      )
+    return _json_response(
+      SetRecordsActiveResponse(success=True), background=task
+    )
 
 
-@router.get("/summary")
-async def get_summary(request: Request) -> GetSummaryResponse:
-  """Return settlement transactions computed from net balances."""
-  try:
-    result = _app_ledger(request).get_summary()
-  except DatabaseError:
-    logger.exception("Database error in get_summary")
-    raise APIDatabaseError from None
-  return GetSummaryResponse(
-    success=True,
-    summary=[
-      SummaryTransaction.from_owe_summary_transaction(transaction)
-      for transaction in result
-    ],
-  )
+class ConfigEndpoint(HTTPEndpoint):
+  """Expose the client-facing configuration."""
+
+  async def get(self, request: Request) -> Response:
+    """Return the configured currency."""
+    api: API = request.app
+    return _json_response(GetConfigResponse(currency=api.config.currency))
+
+
+class UsersEndpoint(HTTPEndpoint):
+  """List users available for new records."""
+
+  def get(self, request: Request) -> Response:
+    """Return active users."""
+    api: API = request.app
+    users = api.ledger.get_users(active_only=True)
+    return _json_response(
+      GetUsersResponse(
+        success=True, users=[User.from_owe_user(user) for user in users]
+      )
+    )
+
+
+class RecordsEndpoint(HTTPEndpoint):
+  """Handle reads and writes to the records collection."""
+
+  def get(self, request: Request) -> Response:
+    """Return all records."""
+    api: API = request.app
+    return _json_response(
+      GetRecordsResponse.from_records(api.ledger.get_records())
+    )
+
+  async def post(self, request: Request) -> Response:
+    """Create records from a validated split request."""
+    api: API = request.app
+    body = await _parse_request(request, AddRecordsRequest)
+    return await run_in_threadpool(api.add_records, request, body)
+
+
+class RecordStatusEndpoint(HTTPEndpoint):
+  """Manage the active status of existing records."""
+
+  async def patch(self, request: Request) -> Response:
+    """Activate or cancel the requested records as a batch."""
+    api: API = request.app
+    body = await _parse_request(request, SetRecordsActiveRequest)
+    return await run_in_threadpool(api.set_records_active, request, body)
+
+
+class SummaryEndpoint(HTTPEndpoint):
+  """Summarize the ledger's outstanding debts."""
+
+  def get(self, request: Request) -> Response:
+    """Return settlement transactions computed from net balances."""
+    api: API = request.app
+    summary = api.ledger.get_summary()
+    return _json_response(
+      GetSummaryResponse(
+        success=True,
+        summary=[
+          SummaryTransaction.from_owe_summary_transaction(item)
+          for item in summary
+        ],
+      )
+    )

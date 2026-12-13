@@ -8,13 +8,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.testclient import TestClient
 
 from owe import SqliteDatabase, User
 from owe.app import build_app, create_app, telegram_announcer
 from owe.app.config import Config, load_config
 from owe.app.telegram_announcer import TelegramAnnouncer
 
-from .test_api import APIClient, make_record, record_body
+from .test_api import make_record, record_body
 
 
 def test_configured_users_on_startup(
@@ -41,10 +42,11 @@ def test_configured_users_on_startup(
   assert database.get_users() == users
 
   config = load_config(get={"OWE_USERS": '{"bob":{"name":"Robert"}}'}.get)
-  client = APIClient(build_app(config, database, serve_static=False))
-  assert client.request("GET", "/api/users").json()["users"] == [
-    {"id": "bob", "name": "Robert", "active": True}
-  ]
+  app = build_app(config, database, serve_static=False)
+  with TestClient(app) as client:
+    assert client.get("/api/users").json()["users"] == [
+      {"id": "bob", "name": "Robert", "active": True}
+    ]
   monkeypatch.setenv("OWE_USERS", "{}")
   create_app()
   assert database.get_users() == []
@@ -94,22 +96,20 @@ def test_standalone_keeps_ui_and_isolated_app_state(
   monkeypatch.delenv("OWE_USERS", raising=False)
   monkeypatch.delenv("OWE_API_ONLY", raising=False)
   monkeypatch.delenv("OWE_TELEGRAM_BOT_TOKEN", raising=False)
-  full = APIClient(create_app())
+  full_app = create_app()
   monkeypatch.setenv("OWE_API_ONLY", "1")
   monkeypatch.setenv("OWE_CURRENCY", "SGD")
-  api_only = APIClient(create_app())
-  assert full.request("GET", f"{path}/api/config").json() == {"currency": "EUR"}
-  page = full.request("GET", f"{path}/")
-  assert page.status_code == HTTPStatus.OK
-  csp = page.body.index(b'<meta http-equiv="Content-Security-Policy"')
-  assert csp < page.body.index(b"<link")
-  assert csp < page.body.index(b"<script")
-  config = api_only.request(
-    "GET", f"{path}/config", headers={"Origin": "https://test"}
-  )
-  assert config.json() == {"currency": "SGD"}
-  assert config.headers["Access-Control-Allow-Origin"] == "*"
-  assert api_only.request("GET", f"{path}/").status_code == HTTPStatus.NOT_FOUND
+  with TestClient(full_app) as full, TestClient(create_app()) as api_only:
+    assert full.get(f"{path}/api/config").json() == {"currency": "EUR"}
+    page = full.get(f"{path}/")
+    assert page.status_code == HTTPStatus.OK
+    csp = page.content.index(b'<meta http-equiv="Content-Security-Policy"')
+    assert csp < page.content.index(b"<link")
+    assert csp < page.content.index(b"<script")
+    config = api_only.get(f"{path}/config", headers={"Origin": "https://test"})
+    assert config.json() == {"currency": "SGD"}
+    assert config.headers["Access-Control-Allow-Origin"] == "*"
+    assert api_only.get(f"{path}/").status_code == HTTPStatus.NOT_FOUND
 
 
 @pytest.mark.parametrize(
@@ -135,17 +135,16 @@ def test_worker_identity_and_external_assets(
   app = build_app(config, database, serve_static=False)
   database.add_user(User(id="alice", name="Alice"))
   database.add_user(User(id="bob", name="Bob"))
-  client = APIClient(app)
-  assert client.request("GET", "/").status_code == HTTPStatus.NOT_FOUND
-  response = client.request(
-    "POST",
-    "/api/records",
-    json_body=record_body(),
-    headers={
-      "X-Forwarded-For": "198.51.100.7",
-      **extra_headers,
-    },
-  )
+  with TestClient(app) as client:
+    assert client.get("/").status_code == HTTPStatus.NOT_FOUND
+    response = client.post(
+      "/api/records",
+      json=record_body(),
+      headers={
+        "X-Forwarded-For": "198.51.100.7",
+        **extra_headers,
+      },
+    )
   assert response.status_code == HTTPStatus.OK
   assert response.json()["records"][0]["created_by"] == expected
 
@@ -174,20 +173,19 @@ def test_standalone_client_ip_header(
     monkeypatch.delenv(name, raising=False)
   if configured_header:
     monkeypatch.setenv("OWE_CLIENT_IP_HEADER", configured_header)
-  client = APIClient(create_app())
-  database = SqliteDatabase(database_path, create=False)
-  database.add_user(User(id="alice", name="Alice"))
-  database.add_user(User(id="bob", name="Bob"))
-  response = client.request(
-    "POST",
-    "/records",
-    json_body=record_body(),
-    headers={
-      "CF-Connecting-IP": "203.0.113.9",
-      "X-Real-IP": "203.0.113.17",
-      "X-Forwarded-For": "198.51.100.7",
-    },
-  )
+  with TestClient(create_app(), client=("127.0.0.1", 123)) as client:
+    database = SqliteDatabase(database_path, create=False)
+    database.add_user(User(id="alice", name="Alice"))
+    database.add_user(User(id="bob", name="Bob"))
+    response = client.post(
+      "/records",
+      json=record_body(),
+      headers={
+        "CF-Connecting-IP": "203.0.113.9",
+        "X-Real-IP": "203.0.113.17",
+        "X-Forwarded-For": "198.51.100.7",
+      },
+    )
   assert response.status_code == HTTPStatus.OK
   assert response.json()["records"][0]["created_by"] == expected
 

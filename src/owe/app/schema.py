@@ -2,23 +2,14 @@
 # SPDX-License-Identifier: MIT
 
 import datetime as dt
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Self
 
-from pydantic import (
-  BaseModel,
-  Field,
-  StrictBool,
-  StrictInt,
-  StrictStr,
-  ValidationError,
-)
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr
 
 from owe import Record as OweRecord
 from owe import RecordType
 from owe import SummaryTransaction as OweSummaryTransaction
 from owe import User as OweUser
-
-ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class User(BaseModel):
@@ -118,6 +109,14 @@ class GetRecordsResponse(BaseModel):
   success: bool
   records: list[Record]
 
+  @classmethod
+  def from_records(cls, records: list[OweRecord]) -> Self:
+    """Build a response for a list of fetched or newly created records."""
+    return cls(
+      success=True,
+      records=[Record.from_owe_record(record) for record in records],
+    )
+
 
 class AddRecordsRequest(BaseModel):
   """Request for creating records from an aggregated record."""
@@ -126,14 +125,11 @@ class AddRecordsRequest(BaseModel):
   lender: StrictStr
   borrowers: Annotated[list[StrictStr], Field(min_length=1)]
   amount: Annotated[StrictInt, Field(gt=0)]
-  remarks: StrictStr | None
+  remarks: StrictStr | None = None
 
 
-class AddRecordsResponse(BaseModel):
+class AddRecordsResponse(GetRecordsResponse):
   """Response for creating records from an aggregated record."""
-
-  success: bool
-  records: list[Record]
 
 
 class SetRecordsActiveRequest(BaseModel):
@@ -154,24 +150,3 @@ class GetSummaryResponse(BaseModel):
 
   success: bool
   summary: list[SummaryTransaction]
-
-
-def parse(
-  request: dict[str, Any],
-  model: type[ModelT],
-) -> tuple[ModelT | None, str | None]:
-  """Parse and validate a JSON request body with a Pydantic model."""
-  try:
-    return model.model_validate(request), None
-  except ValidationError as error:
-    return None, _validation_error_message(error)
-
-
-def _validation_error_message(error: ValidationError) -> str:
-  """Return a short human-readable message for a Pydantic error."""
-  first_error = error.errors()[0]
-  field = ".".join(str(item) for item in first_error["loc"])
-  message = str(first_error["msg"])
-  if not field:
-    return message
-  return f"Invalid {field}: {message}"
