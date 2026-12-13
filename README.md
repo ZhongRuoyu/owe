@@ -47,8 +47,8 @@ rather than very large accounting ledgers.
 
 ## Requirements
 
-Owe runs on Python 3.11 or later.
-It uses SQLite for data storage, so no additional database setup is required.
+Standalone deployments require Python 3.11 or later and use SQLite locally.
+On Cloudflare Workers, Owe stores the ledger in a SQLite-backed Durable Object.
 
 For development, [uv](https://github.com/astral-sh/uv) is recommended but
 pip can also be used.
@@ -63,7 +63,7 @@ You can get started as follows:
 # With uv
 uv tool install owe
 # Or run directly with uvx
-uvx owe record list
+uvx owe --version
 
 # With pip
 pip install owe
@@ -78,25 +78,20 @@ and on GitHub Container Registry as
 [`ghcr.io/zhongruoyu/owe`](https://ghcr.io/zhongruoyu/owe).
 The `latest` and named `v<version>` tags track the stable releases,
 and the `main` tag tracks the latest commit on the main branch.
-You may run Owe with Docker as follows:
+The following command lists records in an existing `owe.db` file.
 
 ```sh
 docker run --rm -v "$PWD/owe.db":/owe.db zhongruoyu/owe owe record list
 ```
 
-This Docker command runs the `owe record list` command to list all records in
-the default database file `owe.db`.
-Read on for more details on using the command-line interface and running the web
-server.
-
 ## Command-line interface
 
-Owe provides a command-line utility, `owe`, for managing users and records from
-the command line.
-Use it as follows:
+Use `owe` to manage users and records in a local SQLite database.
 
 - `owe --version`:
   Show the installed version and exit.
+- `owe [--database <path>] database init`:
+  Create the database and any missing tables and views.
 - `owe [--database <path>] user list [--active] [--format <format>]`:
   List all users, or only active users if `--active` is specified.
 - `owe [--database <path>] user add <id> <name>`:
@@ -114,34 +109,32 @@ Use it as follows:
     Pass multiple `--borrower` for multiple distinct borrowers.
     The lender may be included for self-share splitting, but at least one
     borrower must differ from the lender.
-  - `--amount <amount>`: Total amount (will be split evenly among borrowers)
-    (required).
+  - `--amount <amount>`: Total in currency units (e.g. `12.34`, required).
+    Owe splits it evenly, rounding each share up to the nearest cent.
   - `--created-by <id>`: ID of the user creating the record (required).
   - `--remarks <remarks>`: Optional remarks for the record.
-- `owe [--database <path>] record <activate|cancel> [--id <id> ...]`:
+- `owe [--database <path>] record <activate|cancel> --id <id> [--id <id> ...]`:
   Update the status of records with the given IDs to active or inactive.
 - `owe [--database <path>] record summary [--format <format>]`:
   Show the summary of settlements.
 
-The `--database` option allows you to choose the SQLite database file.
-If not specified, the `OWE_DATABASE` environment variable is used;
-if unset, it defaults to `owe.db` in the current directory.
-`--format` can be set to `table` (default) for more human-readable output,
-or `json` or `csv` for more machine-friendly output.
+The `--database` option defaults to `OWE_DATABASE` or, if unset, `owe.db` in
+the current directory.
+`--format` accepts `table` (default) or `json`, both with amounts in cents.
+`record list` and `record add` also accept `csv`, which uses decimal amounts.
 
 ## Web server
 
-Owe also includes a server in the `owe.app` module, which serves the same
-functionality over a REST API, with an optional web user interface for managing
-records.
-To get started, you can run the server with uv and an ASGI server like
-[Uvicorn](https://uvicorn.dev/), as follows:
+Owe provides a REST API and an optional web interface for managing records.
+You can run it with an ASGI server, in Docker, or on Cloudflare Workers.
+
+Run the standalone server with uv and [Uvicorn](https://uvicorn.dev/).
 
 ```sh
 uvx --with owe uvicorn --factory owe.app:create_app
 ```
 
-Or if you prefer pip:
+Alternatively, install Owe and Uvicorn with pip.
 
 ```sh
 pip install owe uvicorn
@@ -177,12 +170,12 @@ The application can be configured with the following environment variables:
 - `OWE_LOG_LEVEL`: Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`,
   `CRITICAL`).
   Default: `INFO`.
-- `OWE_DATABASE`: Path to the SQLite database file.
+- `OWE_DATABASE`: Path to the SQLite database file (standalone only).
   Default: `owe.db`.
-- `OWE_USERS` sets the complete user list at application startup as a JSON
-  object keyed by user ID, e.g.
+- `OWE_USERS`: Complete user list as a JSON object keyed by user ID, e.g.
   `{"alice":{"name":"Alice"},"bob":{"name":"Bob","active":false}}`.
-  Users are active by default.
+  At server startup, this list overrides manual changes to users.
+  Users must have unique names and are active by default.
   Omitted users are deleted unless a record references them, in which case
   they are deactivated.
   Use `{}` to clear the active list.
@@ -192,11 +185,11 @@ The application can be configured with the following environment variables:
 - `OWE_REQUEST_ID_HEADER`: HTTP header to trust for the authenticated user's ID,
   to be used as the creator of records.
   When run behind Cloudflare Access, this can be set to
-  `cf-access-authenticated-user-email` so that the application can identify the
+  `CF-Access-Authenticated-User-Email` so that the application can identify the
   user by their email address.
   When unset, the remote IP address will be used to identify the user instead.
   Default: unset.
-- `OWE_CLIENT_IP_HEADER` names the header a trusted proxy overwrites with the
+- `OWE_CLIENT_IP_HEADER`: HTTP header a trusted proxy overwrites with the
   client IP address.
   It takes precedence over `X-Forwarded-For` when no user ID is present.
   The standalone default is unset.
@@ -214,32 +207,28 @@ The application can be configured with the following environment variables:
 
 ### API Endpoints
 
-The server exposes the following API endpoints:
+The paths below assume the default configuration.
+`POST` and `PATCH` requests require `Content-Type: application/json`.
+API amounts are in integer cents (e.g. `1234` for `12.34`).
 
 - `GET /api/config`: Get application configuration (e.g. currency).
 - `GET /api/users`: List active users.
 - `GET /api/records`: List all active and inactive records.
-- `POST /api/records`: Create a new record.
-  Request body should be JSON with the following fields:
+- `POST /api/records`: Create one or more records.
   - `type`: "DEBT" or "PAYMENT"
-  - `lender`: ID of the lender
-  - `borrowers`: list of IDs of the borrowers
-    Borrowers must be unique.
+  - `lender`: ID of an active user
+  - `borrowers`: nonempty list of distinct active user IDs.
     The lender may be included for self-share splitting, but at least one
     borrower must differ from the lender.
-  - `amount`: total amount (will be split evenly among borrowers)
+  - `amount`: positive total amount split evenly among borrowers, with each
+    share rounded up to the nearest cent
   - `remarks`: optional remarks for the record
 - `PATCH /api/records/status`: Update the status of records.
-  Request body should be JSON with the following fields:
-  - `ids`: list of record IDs to update
+  - `ids`: nonempty list of record IDs to update
   - `active`: boolean indicating whether the records should be active or
     inactive
 - `GET /api/summary`:
   Get the minimum set of settlement transactions.
-
-For API endpoints that create or modify records, the creator of the record is
-determined from the `OWE_REQUEST_ID_HEADER` header if set, or from the remote
-IP address otherwise.
 
 ### Running the web server with Docker
 
@@ -251,16 +240,16 @@ docker run -d -p 8000:8000 -v "$PWD/owe.db":/owe.db zhongruoyu/owe
 
 ### Running the web server on Cloudflare Workers
 
-The Worker serves the same web UI and API and stores the ledger in a
-SQLite-backed Durable Object.
+The Worker serves the same web UI and API as the standalone server.
 Configure the hostname in [wrangler.toml](wrangler.toml) and protect it
 with a service such as
 [Cloudflare Access](https://www.cloudflare.com/products/access/).
 Use Worker variables and secrets for the
 [application settings](#environment-variables).
+
 The first API request initializes the ledger.
-For local development, set `OWE_USERS` in `.dev.vars`.
-With `OWE_USERS` unset or empty, manage users for a deployed Worker through
+Set `OWE_USERS` in `.dev.vars` locally or in the deployed Worker's settings.
+If `OWE_USERS` is unset or empty, manage users on the deployed Worker through
 [Durable Objects Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/)
 in the `default` object of the `LedgerDurableObject` namespace.
 
