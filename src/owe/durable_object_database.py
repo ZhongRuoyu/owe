@@ -104,6 +104,15 @@ class DurableObjectDatabase(Database):
     except DatabaseError as error:
       raise DatabaseInitializationError(str(error)) from error
 
+  def sync_users(self, users: list[User]) -> None:
+    """Synchronize users in one Durable Object transaction."""
+
+    def sync() -> None:
+      for statement, values in sql.user_changes(self.get_users(), users):
+        self._query(statement, *values)
+
+    self._transaction(sync)
+
   def get_users(self, *, active_only: bool = False) -> list[User]:
     """Fetch users ordered by display name."""
     rows = self._query(sql.get_users(active_only=active_only))

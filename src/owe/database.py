@@ -59,6 +59,10 @@ class Database(ABC):
     """Create database tables and views if they do not already exist."""
 
   @abstractmethod
+  def sync_users(self, users: list[User]) -> None:
+    """Apply the full user list atomically, retaining historical users."""
+
+  @abstractmethod
   def get_users(self, *, active_only: bool = False) -> list[User]:
     """Fetch users from the database ordered by display name."""
 

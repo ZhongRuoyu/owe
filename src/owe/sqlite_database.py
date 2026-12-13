@@ -60,15 +60,37 @@ class SqliteDatabase(Database):
         msg = f"Failed to initialize the database at {self._uri}: {error}"
         raise DatabaseInitializationError(msg) from error
 
+  def sync_users(self, users: list[User]) -> None:
+    """Synchronize users while preventing concurrent writers during the read."""
+    with closing(self._connect()) as conn, conn:
+      try:
+        conn.execute("BEGIN IMMEDIATE")
+        current = self._get_users(conn, active_only=False)
+        for statement, values in sql.user_changes(current, users):
+          conn.execute(statement, values)
+      except conn.IntegrityError as error:
+        msg = f"Failed to synchronize users: {error}"
+        raise DatabaseIntegrityError(msg) from error
+      except conn.Error as error:
+        msg = f"Failed to synchronize users: {error}"
+        raise DatabaseError(msg) from error
+
   def get_users(self, *, active_only: bool = False) -> list[User]:
     """Fetch users from the database ordered by display name."""
     with closing(self._connect()) as conn, conn:
       try:
-        cur = conn.cursor()
-        rows = cur.execute(sql.get_users(active_only=active_only)).fetchall()
+        return self._get_users(conn, active_only=active_only)
       except conn.Error as error:
         msg = f"Failed to fetch users: {error}"
         raise DatabaseError(msg) from error
+
+  @staticmethod
+  def _get_users(
+    conn: "sqlite3.Connection",
+    *,
+    active_only: bool,
+  ) -> list[User]:
+    rows = conn.execute(sql.get_users(active_only=active_only))
     return [User.from_database_row(row) for row in rows]
 
   def add_user(self, user: User) -> None:

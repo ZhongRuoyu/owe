@@ -42,6 +42,8 @@ def build_app(
       handler.addFilter(redacting_filter)
 
   database.init()
+  if config.users is not None:
+    database.sync_users(config.users)
   announcer = TelegramAnnouncer.from_config(
     config, post=telegram_post, wait_until=wait_until
   )

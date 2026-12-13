@@ -1,9 +1,11 @@
 # Copyright (c) 2024 - 2026 Ruoyu Zhong
 # SPDX-License-Identifier: MIT
 
+from collections.abc import Iterator
 from textwrap import dedent
 
 from .record import RecordType
+from .user import User
 
 SCHEMA = (
   dedent("""
@@ -58,6 +60,15 @@ SCHEMA = (
 
 ADD_USER = "INSERT INTO Users(id, name, active) VALUES(?, ?, ?)"
 SET_USER_ACTIVE = "UPDATE Users SET active = ? WHERE id = ?"
+DELETE_UNUSED_USER = dedent("""
+  DELETE FROM Users
+  WHERE id = ? AND NOT EXISTS (
+    SELECT 1 FROM Records WHERE Users.id IN (lender, borrower, created_by)
+  )
+""")
+UPSERT_USER = ADD_USER + dedent("""
+  ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active
+""")
 ADD_RECORD = dedent("""
   INSERT INTO Records(
     type,
@@ -81,6 +92,30 @@ def get_users(*, active_only: bool) -> str:
   if active_only:
     query += " WHERE active = TRUE"
   return query + " ORDER BY name"
+
+
+def user_changes(
+  current: list[User],
+  users: list[User],
+) -> Iterator[tuple[str, tuple[str | bool, ...]]]:
+  """Yield changes to apply in the same transaction as the initial read."""
+  pending = {user.id: user for user in users}
+  for user in current:
+    desired = pending.get(user.id)
+    if desired is None:
+      yield DELETE_UNUSED_USER, (user.id,)
+      # Only users referenced by records remain after the delete.
+      if user.active:
+        yield SET_USER_ACTIVE, (False, user.id)
+    elif desired == user:
+      del pending[user.id]
+    elif desired.name != user.name:
+      # Free names before a swap. Each ID is unique, and SQLite compares
+      # BLOBs as distinct from every text name.
+      yield "UPDATE Users SET name = CAST(id AS BLOB) WHERE id = ?", (user.id,)
+
+  for user in pending.values():
+    yield UPSERT_USER, user.to_insert_values()
 
 
 def get_records(*, active_only: bool, integer_text: bool = False) -> str:

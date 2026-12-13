@@ -185,6 +185,7 @@ def configure_api(
     api_only=False,
     log_level="INFO",
     database_path=database_path,
+    users=None,
     currency=currency,
     request_id_header=request_id_header,
     client_ip_header=None,

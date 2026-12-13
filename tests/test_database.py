@@ -147,6 +147,56 @@ def test_open_missing_database_without_create_fails(
     database.get_users()
 
 
+def test_sync_users_replaces_roster(database: Database) -> None:
+  """Allow name swaps, new users, status changes, and reuse of freed names."""
+  add_users(database)
+  database.set_user_active("alice", active=False)
+  users = [
+    User("bob", "Alice", active=False),
+    User("alice", "Bob"),
+    User("dave", "Carol"),
+  ]
+  database.sync_users(users)
+  database.sync_users(users)
+  assert database.get_users() == users
+  database.sync_users([])
+  assert database.get_users() == []
+
+
+def test_sync_users_preserves_history(database: Database) -> None:
+  """Retain lenders, borrowers, and creators even on canceled records."""
+  add_users(database)
+  database.add_user(User("dave", "Dave"))
+  records = [make_record(), make_record(borrower="carol", active=False)]
+  records[1].created_by = "dave"
+  database.add_records(records)
+  balances = database.get_net_balances()
+
+  database.sync_users([])
+  database.sync_users([])
+  assert database.get_users() == [
+    User("alice", "Alice", active=False),
+    User("bob", "Bob", active=False),
+    User("carol", "Carol", active=False),
+    User("dave", "Dave", active=False),
+  ]
+  assert database.get_records() == records
+  assert database.get_net_balances() == balances
+
+  database.sync_users([User("bob", "Robert")])
+  assert database.get_users(active_only=True) == [User("bob", "Robert")]
+
+
+def test_sync_users_rolls_back_name_conflict(database: Database) -> None:
+  """A retained user's name cannot be assigned to another ID."""
+  add_users(database)
+  database.add_records([make_record()])
+  original = database.get_users()
+  with pytest.raises(DatabaseIntegrityError):
+    database.sync_users([User("bob", "Robert"), User("dave", "Alice")])
+  assert database.get_users() == original
+
+
 def test_add_and_get_users_orders_by_name(database: Database) -> None:
   """Ensure users are persisted and ordered by display name."""
   database.add_user(User(id="charlie", name="Charlie"))

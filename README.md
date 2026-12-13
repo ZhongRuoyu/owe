@@ -133,7 +133,7 @@ or `json` or `csv` for more machine-friendly output.
 
 Owe also includes a server in the `owe.app` module, which serves the same
 functionality over a REST API, with an optional web user interface for managing
-records and users.
+records.
 To get started, you can run the server with uv and an ASGI server like
 [Uvicorn](https://uvicorn.dev/), as follows:
 
@@ -179,6 +179,14 @@ The application can be configured with the following environment variables:
   Default: `INFO`.
 - `OWE_DATABASE`: Path to the SQLite database file.
   Default: `owe.db`.
+- `OWE_USERS` sets the complete user list at application startup as a JSON
+  object keyed by user ID, e.g.
+  `{"alice":{"name":"Alice"},"bob":{"name":"Bob","active":false}}`.
+  Users are active by default.
+  Omitted users are deleted unless a record references them, in which case
+  they are deactivated.
+  Use `{}` to clear the active list.
+  Leave the variable unset or empty to manage users manually.
 - `OWE_CURRENCY`: ISO 4217 currency code displayed in the UI.
   Default: `USD`.
 - `OWE_REQUEST_ID_HEADER`: HTTP header to trust for the authenticated user's ID,
@@ -209,7 +217,7 @@ The application can be configured with the following environment variables:
 The server exposes the following API endpoints:
 
 - `GET /api/config`: Get application configuration (e.g. currency).
-- `GET /api/users`: List all users.
+- `GET /api/users`: List active users.
 - `GET /api/records`: List all active and inactive records.
 - `POST /api/records`: Create a new record.
   Request body should be JSON with the following fields:
@@ -250,8 +258,9 @@ with a service such as
 [Cloudflare Access](https://www.cloudflare.com/products/access/).
 Use Worker variables and secrets for the
 [application settings](#environment-variables).
-The first API request initializes the ledger tables.
-Manage users for a deployed Worker through
+The first API request initializes the ledger.
+For local development, set `OWE_USERS` in `.dev.vars`.
+With `OWE_USERS` unset or empty, manage users for a deployed Worker through
 [Durable Objects Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/)
 in the `default` object of the `LedgerDurableObject` namespace.
 

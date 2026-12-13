@@ -17,6 +17,71 @@ from owe.app.telegram_announcer import TelegramAnnouncer
 from .test_api import APIClient, make_record, record_body
 
 
+def test_configured_users_on_startup(
+  database_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Apply the configured list on startup and leave unmanaged users alone."""
+  monkeypatch.setenv("OWE_DATABASE", str(database_path))
+  monkeypatch.setenv(
+    "OWE_USERS",
+    '{"alice":{"name":"Alice"},"bob":{"name":"Bob","active":false}}',
+  )
+  create_app()
+  database = SqliteDatabase(database_path, create=False)
+  users = [
+    User("alice", "Alice"),
+    User("bob", "Bob", active=False),
+  ]
+  assert database.get_users() == users
+  monkeypatch.setenv("OWE_USERS", "")
+  create_app()
+  assert database.get_users() == users
+  monkeypatch.delenv("OWE_USERS")
+  create_app()
+  assert database.get_users() == users
+
+  config = load_config(get={"OWE_USERS": '{"bob":{"name":"Robert"}}'}.get)
+  client = APIClient(build_app(config, database, serve_static=False))
+  assert client.request("GET", "/api/users").json()["users"] == [
+    {"id": "bob", "name": "Robert", "active": True}
+  ]
+  monkeypatch.setenv("OWE_USERS", "{}")
+  create_app()
+  assert database.get_users() == []
+
+
+@pytest.mark.parametrize(
+  "value",
+  [
+    " ",
+    "{",
+    "null",
+    "[]",
+    '{" ":{"name":"Alice"}}',
+    '{"a":{}}',
+    '{"a":{"name":" "}}',
+    '{"a":{"name":1}}',
+    '{"a":{"name":"Alice","active":"false"}}',
+    '{"a":{"name":"Alice","actve":false}}',
+    '{"a":{"name":"Alice","name":"Bob"}}',
+    '{"a":{"name":"Alice"},"a":{"name":"Bob"}}',
+    '{"a":{"name":"Alice"},"b":{"name":"Alice"}}',
+  ],
+)
+def test_invalid_users_leave_database_unchanged(
+  database_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+  """Reject malformed or ambiguous rosters before making any changes."""
+  database = SqliteDatabase(database_path, create=True)
+  database.init()
+  database.add_user(User("existing", "Existing"))
+  monkeypatch.setenv("OWE_DATABASE", str(database_path))
+  monkeypatch.setenv("OWE_USERS", value)
+  with pytest.raises(ValueError, match="OWE_USERS"):
+    create_app()
+  assert database.get_users() == [User("existing", "Existing")]
+
+
 @pytest.mark.parametrize("prefix", ["/owe", "/owe/", "/"])
 def test_standalone_keeps_ui_and_isolated_app_state(
   database_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
@@ -26,6 +91,7 @@ def test_standalone_keeps_ui_and_isolated_app_state(
   monkeypatch.setenv("OWE_URL_PREFIX", prefix)
   path = prefix.rstrip("/")
   monkeypatch.setenv("OWE_CURRENCY", "EUR")
+  monkeypatch.delenv("OWE_USERS", raising=False)
   monkeypatch.delenv("OWE_API_ONLY", raising=False)
   monkeypatch.delenv("OWE_TELEGRAM_BOT_TOKEN", raising=False)
   full = APIClient(create_app())
@@ -98,6 +164,7 @@ def test_standalone_client_ip_header(
   monkeypatch.setenv("OWE_DATABASE", str(database_path))
   monkeypatch.setenv("OWE_API_ONLY", "1")
   for name in (
+    "OWE_USERS",
     "OWE_URL_PREFIX",
     "OWE_TRUST_PROXY",
     "OWE_REQUEST_ID_HEADER",
