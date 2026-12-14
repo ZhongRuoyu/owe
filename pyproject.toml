@@ -16,6 +16,7 @@ keywords = [
   "bill splitting",
   "bill tracker",
   "bill splitter",
+  "ledger",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",
