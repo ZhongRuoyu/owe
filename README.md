@@ -6,8 +6,15 @@ how much.
 ## Overview
 
 Owe lets a group of users record debts and payments between each other.
-The Summary tab shows the minimum set of transactions needed to settle all
-outstanding balances, and provides a one-click Settle button for each.
+The overview shows recent activity and the fewest transfers needed to settle
+the group.
+On desktop, each person's balance appears below the transfers.
+On smaller screens, select the people count in the header to see balances.
+Use **Add record** to split an expense or record a payment.
+After a transfer, choose **Mark paid** or tap the row if it shows a chevron,
+then confirm to record the payment in Owe.
+Owe does not move money.
+Use **View all** to cancel or restore records.
 
 Core concepts:
 
@@ -223,6 +230,11 @@ API amounts are in integer cents (e.g. `1234` for `12.34`).
   - `amount`: positive total amount split evenly among borrowers, with each
     share rounded up to the nearest cent
   - `remarks`: optional remarks for the record
+  - `expected_balances`: optional map of user IDs to signed net balances in
+    cents (positive for creditors, negative for debtors).
+    Omitted users have an expected balance of zero.
+    If the balances have changed, the server returns `409 Conflict` without
+    adding records.
 - `PATCH /api/records/status`: Update the status of records.
   The response lists the records this request changed in `changed_ids`.
   Each ID appears once, in request order.

@@ -106,6 +106,10 @@ def test_standalone_keeps_ui_and_isolated_app_state(
     csp = page.content.index(b'<meta http-equiv="Content-Security-Policy"')
     assert csp < page.content.index(b"<link")
     assert csp < page.content.index(b"<script")
+    for asset in ("ledger.css", "ledger.js"):
+      assert f'="{asset}"' in page.text
+      assert full.get(f"{path}/{asset}").status_code == HTTPStatus.OK
+      assert api_only.get(f"{path}/{asset}").status_code == HTTPStatus.NOT_FOUND
     config = api_only.get(f"{path}/config", headers={"Origin": "https://test"})
     assert config.json() == {"currency": "SGD"}
     assert config.headers["Access-Control-Allow-Origin"] == "*"

@@ -5,109 +5,214 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
-    connect-src 'self' https://cdnjs.cloudflare.com;
-    script-src 'self' https://cdnjs.cloudflare.com;
-    style-src 'self' https://cdnjs.cloudflare.com;
-    img-src 'self' data:;
+    base-uri 'none';
+    form-action 'none';
   ">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Owe</title>
-
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css"
-    integrity="sha512-2bBQCjcnw658Lho4nlXJcc6WkV/UxpE/sAokbXPxQNGqmNdQrWqtw26Ns9kFF/yG792pKR1Sx8/Y1Lf1XN4GKA=="
-    crossorigin="anonymous" referrerpolicy="no-referrer" />
+  <link rel="stylesheet" href="ledger.css">
+  <script type="module" src="ledger.js"></script>
 </head>
 
 <body>
-  <div class="container my-3">
+  <svg width="0" height="0" aria-hidden="true" class="symbols">
+    <symbol id="expense" viewBox="0 0 24 24">
+      <path d="M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 9h6m-6 4h4"/>
+    </symbol>
+    <symbol id="payment" viewBox="0 0 24 24">
+      <path d="M3 8h17m-5-5 5 5-5 5M21 16H4m5 5-5-5 5-5"/>
+    </symbol>
+    <symbol id="arrow" viewBox="0 0 24 24">
+      <path d="M4 12h16m-6-6 6 6-6 6"/>
+    </symbol>
+    <symbol id="chevron" viewBox="0 0 24 24">
+      <path d="m6 9 6 6 6-6"/>
+    </symbol>
+    <symbol id="close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M6 18 18 6"/>
+    </symbol>
+  </svg>
+
+  <header class="row">
     <h1>Owe</h1>
+    <div class="cluster actions">
+      <button id="group" aria-expanded="false" aria-controls="balances" hidden>
+        <span id="count"></span>
+        <svg aria-hidden="true"><use href="#chevron"/></svg>
+      </button>
+      <button id="new" class="solid" aria-controls="editor" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 3V17M3 10H17"/>
+        </svg>
+        Add record
+      </button>
+    </div>
+  </header>
 
-    <div id="alerts"></div>
+  <main>
+    <div id="notice" class="row" role="status" hidden>
+      <span id="message"></span>
+      <button class="link" id="undo">Undo</button>
+      <button class="icon-only" id="dismiss" aria-label="Dismiss">
+        <svg aria-hidden="true"><use href="#close"/></svg>
+      </button>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <p id="roster-status" role="status" hidden></p>
+    <p id="loading" role="status">Loading ledger...</p>
+    <noscript>Owe requires JavaScript.</noscript>
 
-    <nav>
-      <div class="nav nav-tabs" id="nav-tab" role="tablist">
-        <button class="nav-link active" id="nav-records-tab" data-bs-toggle="tab" data-bs-target="#nav-records"
-          type="button" role="tab" aria-controls="nav-records" aria-selected="true">Records</button>
-        <button class="nav-link" id="nav-new-record-tab" data-bs-toggle="tab" data-bs-target="#nav-new-record"
-          type="button" role="tab" aria-controls="nav-new-record" aria-selected="false">Add Record</button>
-        <button class="nav-link" id="nav-summary-tab" data-bs-toggle="tab" data-bs-target="#nav-summary" type="button"
-          role="tab" aria-controls="nav-summary" aria-selected="false">Summary</button>
-      </div>
-    </nav>
-
-    <div class="tab-content" id="nav-tabContent">
-      <div class="tab-pane fade show active" id="nav-records" role="tabpanel" aria-labelledby="nav-records-tab"
-        tabindex="0">
-        <div class="my-3 d-md-flex justify-content-md-end gap-2">
-          <button class="btn btn-success btn-sm" id="btn-activate-records" disabled>Activate selected</button>
-          <button class="btn btn-danger btn-sm" id="btn-cancel-records" disabled>Cancel selected</button>
+    <div id="overview" hidden>
+      <section id="summary" aria-label="Settlement plan">
+        <p id="summary-status" role="status">Loading balances...</p>
+        <div class="bill" id="bill" hidden>
+          <h2>Left to settle</h2>
+          <div class="sum" aria-live="polite">
+            <span id="total"></span>
+            <span id="currency"></span>
+          </div>
+          <p id="remaining" class="muted"></p>
         </div>
-        <div class="table-responsive">
-          <table class="table">
-            <thead>
-              <tr>
-                <th></th>
-                <th>Date</th>
-                <th>Type</th>
-                <th>Lender</th>
-                <th>Borrower</th>
-                <th>Amount</th>
-                <th>Remarks</th>
-              </tr>
-            </thead>
-            <tbody id="tbody-records">
-            </tbody>
-          </table>
+        <div id="plan" hidden>
+          <div class="cluster intro">
+            <h2>Who pays whom</h2>
+            <button id="explain" class="icon-only" aria-expanded="false"
+              aria-controls="explanation"
+              aria-label="How balances are calculated">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M12 11v5M12 8h.02"/>
+              </svg>
+            </button>
+          </div>
+          <p id="explanation" hidden>
+            Owe offsets what each person owes against what they are owed.
+            This lets the group settle in the fewest transfers, even if you
+            end up paying someone who never covered a bill for you.
+          </p>
+          <div id="transfers"></div>
         </div>
-      </div>
+        <div id="settled" hidden>
+          <h2>Everyone is square</h2>
+          <p class="muted">No payments left to record.</p>
+        </div>
+      </section>
 
-      <div class="tab-pane fade" id="nav-new-record" role="tabpanel" aria-labelledby="nav-new-record-tab" tabindex="1">
-        <form id="form-add-record">
-          <div class="input-group my-3" id="type">
-            <span class="input-group-text w-25">Type</span>
+      <section id="balances" hidden>
+        <div class="row">
+          <h2>Group balances</h2>
+          <button class="icon-only close" aria-label="Close balances">
+            <svg aria-hidden="true"><use href="#close"/></svg>
+          </button>
+        </div>
+        <div id="people"></div>
+      </section>
+
+      <div id="side">
+        <section id="activity">
+          <div class="row">
+            <h2>Recent activity</h2>
+            <button class="link" id="view-all">View all</button>
           </div>
-          <div class="input-group my-3" id="lender">
-            <span class="input-group-text w-25">Lender</span>
+          <div id="recent"></div>
+        </section>
+
+        <form id="editor" autocomplete="off" hidden>
+          <div class="row">
+            <h2>Add record</h2>
+            <button type="button" class="icon-only close" aria-label="Close">
+              <svg aria-hidden="true"><use href="#close"/></svg>
+            </button>
           </div>
-          <div class="input-group my-3" id="borrower">
-            <span class="input-group-text w-25">Borrower</span>
+          <div class="switch" role="group" aria-label="Type">
+            <label>
+              <input type="radio" name="type" value="DEBT" checked>
+              <span>
+                <svg aria-hidden="true"><use href="#expense"/></svg>
+                Expense
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="type" value="PAYMENT">
+              <span>
+                <svg aria-hidden="true"><use href="#payment"/></svg>
+                Payment
+              </span>
+            </label>
           </div>
-          <div class="input-group mb-3">
-            <span class="input-group-text w-25">Amount</span>
-            <span class="input-group-text" id="input-currency-label">$</span>
-            <input type="number" min="0.01" step="0.01" class="form-control" id="amount" required>
+          <div class="fields">
+            <label>Total (<span id="unit"></span>)
+              <input id="amount" name="amount" type="number" inputmode="decimal"
+                min="0.01" step="0.01" placeholder="0.00" required>
+            </label>
+            <label>Note <span class="muted">(optional)</span>
+              <input name="remarks" id="remarks" type="text">
+            </label>
           </div>
-          <div class="input-group mb-3">
-            <span class="input-group-text w-25">Remarks</span>
-            <input type="text" class="form-control" id="remarks" autocomplete="on">
-          </div>
-          <div class="input-group mb-3">
-            <input type="submit" class="btn btn-primary" id="add" value="Add">
-          </div>
+          <fieldset>
+            <legend id="payer-label">Paid by</legend>
+            <div class="choices" id="payer"></div>
+          </fieldset>
+          <fieldset id="split">
+            <legend>Split between</legend>
+            <div class="choices" id="members"></div>
+          </fieldset>
+          <fieldset id="send" hidden disabled>
+            <legend>Sent to</legend>
+            <div class="choices" id="recipients"></div>
+          </fieldset>
+          <div id="preview" aria-live="polite"></div>
+          <button class="solid" id="save" disabled>Add expense</button>
         </form>
       </div>
+    </div>
 
-      <div class="tab-pane fade" id="nav-summary" role="tabpanel" aria-labelledby="nav-summary-tab" tabindex="2">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Payment from</th>
-              <th>Payment to</th>
-              <th>Amount</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody id="tbody-summary">
-          </tbody>
-        </table>
+    <section id="history" hidden>
+      <div class="cluster">
+        <button class="icon-only close" aria-label="Back to overview">
+          <svg class="back" aria-hidden="true"><use href="#arrow"/></svg>
+        </button>
+        <h2>All records</h2>
+        <span class="muted" id="history-unit"></span>
+      </div>
+      <div class="cluster tools">
+        <span id="selection" class="muted" aria-live="polite"></span>
+        <button id="clear" hidden>Clear</button>
+        <button id="change" class="link" hidden></button>
+      </div>
+      <div id="records"></div>
+    </section>
+  </main>
+
+  <template id="transfer">
+    <div class="transfer">
+      <div class="transfer-line">
+        <div class="pair">
+          <svg role="img" aria-label="pays"><use href="#arrow"/></svg>
+        </div>
+        <div class="cluster payment">
+          <span class="value"></span>
+          <button class="link ask" aria-expanded="false">
+            <span class="inline-only">Mark paid</span>
+            <svg class="compact-only" aria-hidden="true">
+              <use href="#chevron"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="confirm" hidden>
+        <strong></strong>
+        Owe records the payment without moving money.
+        <div class="cluster">
+          <button class="cancel">Cancel</button>
+          <button class="solid">
+            <span class="inline-only">Record payment</span>
+            <span class="compact-only">Mark paid</span>
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.min.js"
-    integrity="sha512-nKXmKvJyiGQy343jatQlzDprflyB5c+tKCzGP3Uq67v+lmzfnZUi/ZT+fc6ITZfSC5HhaBKUIvr/nTLCV+7F+Q=="
-    crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-  <script src="main.js"></script>
+  </template>
 </body>
 
 </html>
