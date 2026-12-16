@@ -3,6 +3,7 @@
 
 import datetime as dt
 import json
+import logging
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -473,11 +474,33 @@ def test_set_records_active_updates_existing_records(
   )
 
   assert response.status_code == status.HTTP_200_OK
-  assert response.json() == {"success": True}
+  assert response.json() == {"success": True, "changed_ids": [1, 2]}
   assert [record.active for record in database.get_records()] == [
     False,
     False,
   ]
+
+
+def test_undo_preserves_another_clients_cancellation(
+  client: TestClient,
+  database: SqliteDatabase,
+  caplog: pytest.LogCaptureFixture,
+) -> None:
+  """Undo a stale batch without restoring an independently canceled record."""
+  caplog.set_level(logging.INFO, logger="owe.app.api")
+  database.add_records([make_record(), make_record(amount=40)])
+  database.set_records_active([1], active=False)
+
+  response = client.patch(
+    "/records/status", json={"ids": [1, 2], "active": False}
+  )
+  changed = response.json()["changed_ids"]
+  assert changed == [2]
+  undo = client.patch("/records/status", json={"ids": changed, "active": True})
+  assert undo.json() == {"success": True, "changed_ids": [2]}
+  assert [row.active for row in database.get_records()] == [False, True]
+  assert "1 record(s) canceled: [2]" in caplog.messages
+  assert "1 record(s) activated: [2]" in caplog.messages
 
 
 def test_set_records_active_rejects_missing_ids_and_rolls_back(
@@ -522,16 +545,16 @@ def test_set_records_active_announces_status_change(
   client: TestClient,
   database: SqliteDatabase,
 ) -> None:
-  """Ensure configured Telegram announcements receive status changes."""
+  """Announce only records that changed and skip repeated requests."""
   announcer = SpyTelegramAnnouncer()
   api.config.request_id_header = "X-Owe-User"
   api.announcer = announcer
-  database.add_records([make_record()])
+  database.add_records([make_record(), make_record(active=False)])
 
   response = client.patch(
     "/records/status",
     json={
-      "ids": [1],
+      "ids": [1, 2],
       "active": False,
     },
     headers={"X-Owe-User": "auditor@example.com"},
@@ -544,6 +567,12 @@ def test_set_records_active_announces_status_change(
   assert [user.id for user in users] == ["alice", "bob", "carol", "dave"]
   assert requester == "auditor@example.com"
   assert active is False
+
+  repeated = client.patch(
+    "/records/status", json={"ids": [1, 2], "active": False}
+  )
+  assert repeated.json() == {"success": True, "changed_ids": []}
+  assert len(announcer.status_announcements) == 1
 
 
 def test_get_summary_returns_alias_keys(

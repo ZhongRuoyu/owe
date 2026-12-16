@@ -198,19 +198,20 @@ class API(Starlette):
     self, request: Request, body: SetRecordsActiveRequest
   ) -> Response:
     """Update the active flag for a batch of records."""
-    self.ledger.set_records_active(body.ids, active=body.active)
+    changed = self.ledger.set_records_active(body.ids, active=body.active)
 
     task = None
-    if self.announcer:
+    if self.announcer and changed:
       task = BackgroundTask(
         self.announcer.announce_record_status_change,
-        self.ledger.get_records_by_ids(body.ids),
+        self.ledger.get_records_by_ids(changed),
         self.ledger.get_users(),
         self._get_requester(request),
         active=body.active,
       )
     return _json_response(
-      SetRecordsActiveResponse(success=True), background=task
+      SetRecordsActiveResponse(success=True, changed_ids=changed),
+      background=task,
     )
 
 

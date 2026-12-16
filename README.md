@@ -224,6 +224,10 @@ API amounts are in integer cents (e.g. `1234` for `12.34`).
     share rounded up to the nearest cent
   - `remarks`: optional remarks for the record
 - `PATCH /api/records/status`: Update the status of records.
+  The response lists the records this request changed in `changed_ids`.
+  Each ID appears once, in request order.
+  If any ID is missing, the server returns `404 Not Found` and rolls back
+  the entire batch.
   - `ids`: nonempty list of record IDs to update
   - `active`: boolean indicating whether the records should be active or
     inactive

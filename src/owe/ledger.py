@@ -76,12 +76,13 @@ class Ledger:
     ids: list[int],
     *,
     active: bool,
-  ) -> None:
-    """Activate or cancel records for the selected IDs."""
-    self._database.set_records_active(ids, active=active)
-    action = "activated" if active else "canceled"
+  ) -> list[int]:
+    """Activate or cancel records and return the IDs that changed."""
+    changed = self._database.set_records_active(ids, active=active)
     if self._logger:
-      self._logger.info("%d records %s", len(ids), action)
+      action = "activated" if active else "canceled"
+      self._logger.info("%d record(s) %s: %s", len(changed), action, changed)
+    return changed
 
   def get_summary(self) -> list[SummaryTransaction]:
     """Return a minimized transfer plan from current balances."""

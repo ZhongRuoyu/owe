@@ -171,8 +171,9 @@ class DurableObjectDatabase(Database):
     for record, record_id in zip(records, ids, strict=True):
       record.id = record_id
 
-  def set_records_active(self, ids: list[int], *, active: bool) -> int:
-    """Update the complete batch, rolling it back when an ID is missing."""
+  def set_records_active(self, ids: list[int], *, active: bool) -> list[int]:
+    """Return changed IDs, rolling back the batch if any record is missing."""
+    changed = []
 
     def update() -> None:
       for record_id in ids:
@@ -180,13 +181,16 @@ class DurableObjectDatabase(Database):
           sql.SET_RECORD_ACTIVE + " RETURNING 1 AS matched",
           active,
           record_id,
+          active,
         )
-        if not rows:
+        if rows:
+          changed.append(record_id)
+        elif not self._query(sql.RECORD_EXISTS, record_id):
           msg = "One or more records were not found"
           raise RecordNotFoundError(msg)
 
     self._transaction(update)
-    return len(ids)
+    return changed
 
   def get_net_balances(self) -> dict[str, int]:
     """Return exact per-user net balances from the shared SQLite view."""

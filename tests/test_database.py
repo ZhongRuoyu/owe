@@ -343,27 +343,35 @@ def test_get_records_filters_active_records(database: Database) -> None:
 
 
 def test_set_records_active_updates_batch(database: Database) -> None:
-  """Ensure batch record status updates return affected row counts."""
+  """Return the changed IDs when canceling and restoring records."""
   add_users(database)
-  first_record_id = 1
-  second_record_id = 2
-  expected_count = 2
   records = [
     make_record(active=True),
     make_record(lender="bob", borrower="carol", active=True),
   ]
   database.add_records(records)
 
-  updated_count = database.set_records_active(
-    [first_record_id, second_record_id],
-    active=False,
-  )
-  assert updated_count == expected_count
+  assert database.set_records_active([1, 2], active=False) == [1, 2]
   assert [record.active for record in database.get_records()] == [False, False]
-  assert database.set_records_active([first_record_id], active=True) == 1
-  assert [record.id for record in database.get_records(active_only=True)] == [
-    first_record_id,
-  ]
+  assert database.set_records_active([1], active=True) == [1]
+  assert [record.id for record in database.get_records(active_only=True)] == [1]
+
+
+def test_set_records_active_reports_each_change_once(
+  database: Database,
+) -> None:
+  """Omit unchanged and duplicate IDs so an undo affects only this write."""
+  add_users(database)
+  database.add_records(
+    [make_record(), make_record(active=False), make_record()]
+  )
+  ids = [3, 2, 1, 3]
+
+  changed = database.set_records_active(ids, active=False)
+  assert changed == [3, 1]
+  assert database.set_records_active(ids, active=False) == []
+  assert database.set_records_active(changed, active=True) == changed
+  assert [row.active for row in database.get_records()] == [True, False, True]
 
 
 def test_set_records_active_rejects_missing_ids_and_rolls_back(

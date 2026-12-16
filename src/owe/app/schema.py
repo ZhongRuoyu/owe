@@ -144,6 +144,7 @@ class SetRecordsActiveResponse(BaseModel):
   """Response for batch record-status updates."""
 
   success: bool
+  changed_ids: list[int]
 
 
 class GetSummaryResponse(BaseModel):

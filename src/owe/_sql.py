@@ -82,7 +82,10 @@ ADD_RECORD = dedent("""
   )
   VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 """)
-SET_RECORD_ACTIVE = "UPDATE Records SET active = ? WHERE id = ?"
+SET_RECORD_ACTIVE = (
+  "UPDATE Records SET active = ? WHERE id = ? AND active IS NOT ?"
+)
+RECORD_EXISTS = "SELECT 1 FROM Records WHERE id = ?"
 GET_NET_BALANCES = "SELECT * FROM UserBalances"
 
 

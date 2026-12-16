@@ -102,8 +102,8 @@ class Database(ABC):
       raise BalanceConflictError(msg)
 
   @abstractmethod
-  def set_records_active(self, ids: list[int], *, active: bool) -> int:
-    """Set the active flag for record IDs and return affected row count."""
+  def set_records_active(self, ids: list[int], *, active: bool) -> list[int]:
+    """Update a batch atomically and return only IDs whose status changed."""
 
   @abstractmethod
   def get_net_balances(self) -> dict[str, int]:

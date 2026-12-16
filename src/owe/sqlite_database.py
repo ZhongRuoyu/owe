@@ -158,22 +158,23 @@ class SqliteDatabase(Database):
     for record, record_id in zip(records, ids, strict=True):
       record.id = record_id
 
-  def set_records_active(self, ids: list[int], *, active: bool) -> int:
-    """Set the active flag for record IDs and return affected row count."""
+  def set_records_active(self, ids: list[int], *, active: bool) -> list[int]:
+    """Return changed IDs, rolling back the batch if any record is missing."""
+    changed = []
     with closing(self._connect()) as conn, conn:
       try:
         cur = conn.cursor()
-        cur.executemany(
-          sql.SET_RECORD_ACTIVE,
-          [(active, record_id) for record_id in ids],
-        )
+        for record_id in ids:
+          cur.execute(sql.SET_RECORD_ACTIVE, (active, record_id, active))
+          if cur.rowcount:
+            changed.append(record_id)
+          elif not cur.execute(sql.RECORD_EXISTS, (record_id,)).fetchone():
+            msg = "One or more records were not found"
+            raise RecordNotFoundError(msg)
       except conn.Error as error:
         msg = f"Failed to update records: {error}"
         raise DatabaseError(msg) from error
-      if cur.rowcount != len(ids):
-        msg = "One or more records were not found"
-        raise RecordNotFoundError(msg)
-      return cur.rowcount
+    return changed
 
   def get_net_balances(self) -> dict[str, int]:
     """Return per-user net balances computed from active records."""
