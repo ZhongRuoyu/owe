@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from owe import (
+  BalanceConflictError,
   Database,
   DatabaseConnectionError,
   DatabaseIntegrityError,
@@ -280,6 +281,27 @@ def test_add_records_assigns_ids_and_round_trips_fields(
     active=True,
   )
   assert persisted[1].remarks is None
+
+
+def test_add_records_checks_current_balances(database: Database) -> None:
+  """Match zero balances and reject a plan invalidated by a cancellation."""
+  add_users(database)
+  debt = make_record()
+  database.add_records([debt], expected_balances={"carol": 0})
+  assert debt.id is not None
+  expected = database.get_net_balances()
+  database.set_records_active([debt.id], active=False)
+
+  payment = make_record(lender="bob", borrower="alice")
+  payment.type = RecordType.PAYMENT
+  with pytest.raises(BalanceConflictError):
+    database.add_records([payment], expected_balances=expected)
+  assert payment.id is None
+
+  database.set_records_active([debt.id], active=True)
+  database.add_records([payment], expected_balances=expected)
+  assert database.get_records() == [debt, payment]
+  database.add_records([make_record()], expected_balances={})
 
 
 def test_add_records_rolls_back_on_constraint_violation(

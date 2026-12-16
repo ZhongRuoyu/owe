@@ -131,11 +131,20 @@ class SqliteDatabase(Database):
         raise DatabaseError(msg) from error
     return [Record.from_database_row(row) for row in rows]
 
-  def add_records(self, records: list[Record]) -> None:
-    """Insert records and populate generated IDs on each record object."""
+  def add_records(
+    self,
+    records: list[Record],
+    *,
+    expected_balances: dict[str, int] | None = None,
+  ) -> None:
+    """Check any expected balances and insert records with generated IDs."""
     ids = []
     with closing(self._connect()) as conn, conn:
       try:
+        if expected_balances is not None:
+          # Reserve the write before reading so a second settlement waits.
+          conn.execute("BEGIN IMMEDIATE")
+          self._check_balances(self._get_net_balances(conn), expected_balances)
         cur = conn.cursor()
         for record in records:
           cur.execute(sql.ADD_RECORD, record.to_insert_values())
@@ -170,11 +179,14 @@ class SqliteDatabase(Database):
     """Return per-user net balances computed from active records."""
     with closing(self._connect()) as conn, conn:
       try:
-        cur = conn.cursor()
-        rows = cur.execute(sql.GET_NET_BALANCES).fetchall()
+        return self._get_net_balances(conn)
       except conn.Error as error:
         msg = f"Failed to fetch net balances: {error}"
         raise DatabaseError(msg) from error
+
+  @staticmethod
+  def _get_net_balances(conn: "sqlite3.Connection") -> dict[str, int]:
+    rows = conn.execute(sql.GET_NET_BALANCES)
     return {row["user"]: row["balance"] for row in rows}
 
   def _connect(self) -> "sqlite3.Connection":

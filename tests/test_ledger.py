@@ -161,7 +161,9 @@ class TestLedger(unittest.TestCase):
 
     inserted_records = self.ledger.add_records(record)
 
-    self.database.add_records.assert_called_once_with(inserted_records)
+    self.database.add_records.assert_called_once_with(
+      inserted_records, expected_balances=None
+    )
     assert [r.amount for r in inserted_records] == [51, 51]
     assert [r.borrower for r in inserted_records] == [
       "borrower-1",
@@ -181,7 +183,9 @@ class TestLedger(unittest.TestCase):
 
     inserted_records = self.ledger.add_records(record)
 
-    self.database.add_records.assert_called_once_with(inserted_records)
+    self.database.add_records.assert_called_once_with(
+      inserted_records, expected_balances=None
+    )
     assert [r.amount for r in inserted_records] == [34, 34]
     assert [r.borrower for r in inserted_records] == [
       "borrower-1",

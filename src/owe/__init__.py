@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 from .database import (
+  BalanceConflictError,
   Database,
   DatabaseConfigurationError,
   DatabaseConnectionError,
@@ -21,6 +22,7 @@ from .user import User
 
 __all__ = [
   "AggregatedRecord",
+  "BalanceConflictError",
   "Database",
   "DatabaseConfigurationError",
   "DatabaseConnectionError",

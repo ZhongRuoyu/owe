@@ -53,10 +53,15 @@ class Ledger:
     record_ids = set(ids)
     return [record for record in self.get_records() if record.id in record_ids]
 
-  def add_records(self, record: AggregatedRecord) -> list[Record]:
-    """Create and persist split records from one aggregated record."""
+  def add_records(
+    self,
+    record: AggregatedRecord,
+    *,
+    expected_balances: dict[str, int] | None = None,
+  ) -> list[Record]:
+    """Persist split records if any supplied net balances still match."""
     records = record.to_records()
-    self._database.add_records(records)
+    self._database.add_records(records, expected_balances=expected_balances)
     if self._logger:
       self._logger.info(
         "%d record(s) of type %s added by %s",

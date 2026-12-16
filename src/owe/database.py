@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: MIT
 
 from abc import ABC, abstractmethod
+from collections import Counter
 
 from .record import Record
 from .user import User
 
 __all__ = [
+  "BalanceConflictError",
   "Database",
   "DatabaseConfigurationError",
   "DatabaseConnectionError",
@@ -21,6 +23,10 @@ __all__ = [
 
 class DatabaseError(Exception):
   """Base exception type for Owe database errors."""
+
+
+class BalanceConflictError(DatabaseError):
+  """The current balances no longer match the submitted settlement plan."""
 
 
 class DatabaseConnectionError(DatabaseError):
@@ -79,8 +85,21 @@ class Database(ABC):
     """Fetch records from the database ordered by ID."""
 
   @abstractmethod
-  def add_records(self, records: list[Record]) -> None:
-    """Insert records and populate generated IDs on each record object."""
+  def add_records(
+    self,
+    records: list[Record],
+    *,
+    expected_balances: dict[str, int] | None = None,
+  ) -> None:
+    """Check any expected balances and insert the batch in one transaction."""
+
+  @staticmethod
+  def _check_balances(actual: dict[str, int], expected: dict[str, int]) -> None:
+    # A settled user may be absent from either the SQL view or the plan.
+    # Counter equality treats missing keys as zero, including for signed sums.
+    if Counter(actual) != Counter(expected):
+      msg = "Balances changed. Review the updated settlement plan."
+      raise BalanceConflictError(msg)
 
   @abstractmethod
   def set_records_active(self, ids: list[int], *, active: bool) -> int:

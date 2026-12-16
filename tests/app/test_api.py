@@ -416,6 +416,28 @@ def test_add_records_rejects_invalid_schema(
   assert database.get_records() == []
 
 
+def test_concurrent_settlements_use_the_same_plan_once(
+  api: API, client: TestClient, database: SqliteDatabase
+) -> None:
+  """Only one caller can settle and announce the same balance snapshot."""
+  database.add_records([make_record()])
+  announcer = SpyTelegramAnnouncer()
+  api.announcer = announcer
+  body = {
+    "type": "PAYMENT",
+    "lender": "bob",
+    "borrowers": ["alice"],
+    "amount": 100,
+    "expected_balances": {"alice": 100, "bob": -100, "carol": 0},
+  }
+  with ThreadPoolExecutor(max_workers=2) as pool:
+    writes = [pool.submit(client.post, "/records", json=body) for _ in range(2)]
+    codes = sorted(write.result().status_code for write in writes)
+  assert codes == [status.HTTP_200_OK, status.HTTP_409_CONFLICT]
+  assert client.get("/summary").json()["summary"] == []
+  assert len(announcer.record_announcements) == 1
+
+
 def test_add_records_announces_created_records(
   api: API, client: TestClient
 ) -> None:

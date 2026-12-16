@@ -126,6 +126,7 @@ class AddRecordsRequest(BaseModel):
   borrowers: Annotated[list[StrictStr], Field(min_length=1)]
   amount: Annotated[StrictInt, Field(gt=0)]
   remarks: StrictStr | None = None
+  expected_balances: dict[StrictStr, StrictInt] | None = None
 
 
 class AddRecordsResponse(GetRecordsResponse):

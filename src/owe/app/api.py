@@ -19,6 +19,7 @@ from starlette.routing import Route
 
 from owe import (
   AggregatedRecord,
+  BalanceConflictError,
   Database,
   DatabaseError,
   Ledger,
@@ -94,6 +95,9 @@ async def _api_error(request: Request, error: Exception) -> Response:
     code = error.status_code
     message = error.detail
     headers = error.headers
+  elif isinstance(error, BalanceConflictError):
+    code = status.HTTP_409_CONFLICT
+    message = str(error)
   elif isinstance(error, RecordNotFoundError):
     code = status.HTTP_404_NOT_FOUND
     message = str(error)
@@ -177,7 +181,9 @@ class API(Starlette):
       remarks=body.remarks,
     )
     try:
-      records = self.ledger.add_records(record)
+      records = self.ledger.add_records(
+        record, expected_balances=body.expected_balances
+      )
     except ValueError as error:
       raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from None
 

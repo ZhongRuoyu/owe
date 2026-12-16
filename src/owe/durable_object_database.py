@@ -148,11 +148,18 @@ class DurableObjectDatabase(Database):
       row["amount"] = int(row["amount"])
     return [Record.from_database_row(row) for row in rows]
 
-  def add_records(self, records: list[Record]) -> None:
-    """Insert all split records atomically and return their committed IDs."""
+  def add_records(
+    self,
+    records: list[Record],
+    *,
+    expected_balances: dict[str, int] | None = None,
+  ) -> None:
+    """Check any expected balances and insert records with generated IDs."""
     ids = []
 
     def insert() -> None:
+      if expected_balances is not None:
+        self._check_balances(self.get_net_balances(), expected_balances)
       for record in records:
         rows = self._query(
           sql.ADD_RECORD + " RETURNING CAST(id AS TEXT) AS id",
