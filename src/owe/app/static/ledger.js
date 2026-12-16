@@ -4,6 +4,7 @@ const desktop = matchMedia("(min-width: 700px)");
 const views = ["activity"];
 const reads = new Map();
 let currency;
+let currencyExponent;
 let names;
 let records = [];
 let recordsStatus = "Loading records...";
@@ -35,8 +36,19 @@ async function request(path, {method = "GET", body, signal} = {}) {
   return response.json();
 }
 
-function money(cents) {
-  return currency.format(cents / 100);
+function money(amount) {
+  // Let Intl scale the exact decimal string to avoid rounding large amounts.
+  return currency.format(`${amount}e-${currencyExponent}`);
+}
+
+function parseAmount(input) {
+  if (!input.validity.valid || /e/i.test(input.value)) return null;
+  // Assemble the integer digits before converting to a JavaScript number.
+  const [whole, fraction = ""] = input.value.split(".");
+  const digits = fraction.replace(/0+$/, "");
+  if (digits.length > currencyExponent) return null;
+  const amount = Number(whole + digits.padEnd(currencyExponent, "0"));
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
 }
 
 // Historical records can reference users no longer in the active roster.
@@ -381,7 +393,7 @@ function updatePreview() {
   const lender = data.get("lender");
   const borrowers = data.getAll("borrowers");
   const others = borrowers.filter(id => id !== lender);
-  const amount = Math.round(byId("amount").valueAsNumber * 100);
+  const amount = parseAmount(byId("amount"));
   const preview = byId("preview");
   if (lender === null) {
     preview.textContent = payment ? "Choose who sent the payment." :
@@ -390,11 +402,13 @@ function updatePreview() {
     preview.textContent = payment
       ? "Choose a recipient other than the sender."
       : "Include at least one person besides the payer.";
-  } else if (!byId("amount").validity.valid || !Number.isSafeInteger(amount)) {
-    preview.textContent = "Enter a positive total with up to two decimals.";
+  } else if (amount === null) {
+    preview.textContent = currencyExponent === 0
+      ? "Enter a positive whole number."
+      : `Enter a positive total with up to ${currencyExponent} decimal places.`;
   } else {
     // As on the server, the payer can count toward the split but never
-    // creates a record against themselves. Round each share up to a cent.
+    // creates a record against themselves. Round up to a whole minor unit.
     const count = borrowers.length;
     const share = money(Math.ceil(amount / count));
     const payer = nameOf(lender);
@@ -586,13 +600,18 @@ async function start() {
     const [config, roster] = await Promise.all([
       request("config"), request("users"),
     ]);
+    currencyExponent = config.currency_exponent;
     currency = new Intl.NumberFormat(navigator.language, {
       style: "currency",
       currency: config.currency,
       currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      minimumFractionDigits: currencyExponent,
+      maximumFractionDigits: currencyExponent,
     });
+    const input = byId("amount");
+    input.min = input.step = String(1 / 10 ** currencyExponent);
+    input.placeholder = (0).toFixed(currencyExponent);
+    input.inputMode = currencyExponent === 0 ? "numeric" : "decimal";
     byId("currency").textContent = byId("unit").textContent =
       byId("history-unit").textContent = config.currency;
     updateUsers(roster.users);

@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError
 
-from owe import User
+from owe import Currency, User
 
 
 @dataclass
@@ -20,7 +20,7 @@ class Config:
   log_level: str
   database_path: Path
   users: list[User] | None
-  currency: str
+  currency: Currency | None
   request_id_header: str | None
   client_ip_header: str | None
   trust_proxy: bool
@@ -83,13 +83,14 @@ def load_config(*, get: Callable[[str], str | None] = os.getenv) -> Config:
     result = get(name)
     return default if result is None else result
 
+  currency = get("OWE_CURRENCY")
   return Config(
     url_prefix=url_prefix(get("OWE_URL_PREFIX")),
     api_only=bool(get("OWE_API_ONLY")),
     log_level=value("OWE_LOG_LEVEL", "INFO").upper(),
     database_path=Path(value("OWE_DATABASE", "owe.db")),
     users=_load_users(get("OWE_USERS")),
-    currency=value("OWE_CURRENCY", "USD"),
+    currency=Currency(currency.upper()) if currency is not None else None,
     request_id_header=get("OWE_REQUEST_ID_HEADER"),
     client_ip_header=get("OWE_CLIENT_IP_HEADER"),
     trust_proxy=bool(get("OWE_TRUST_PROXY")),

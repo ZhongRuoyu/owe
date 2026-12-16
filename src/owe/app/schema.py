@@ -10,6 +10,7 @@ from owe import Record as OweRecord
 from owe import RecordType
 from owe import SummaryTransaction as OweSummaryTransaction
 from owe import User as OweUser
+from owe.currency import MAX_MINOR_UNITS
 
 
 class User(BaseModel):
@@ -83,6 +84,7 @@ class AppConfig(BaseModel):
   """Subset of app config values to expose via the API."""
 
   currency: str
+  currency_exponent: int
 
 
 class ErrorResponse(BaseModel):
@@ -124,7 +126,7 @@ class AddRecordsRequest(BaseModel):
   type: RecordType
   lender: StrictStr
   borrowers: Annotated[list[StrictStr], Field(min_length=1)]
-  amount: Annotated[StrictInt, Field(gt=0)]
+  amount: Annotated[StrictInt, Field(gt=0, le=MAX_MINOR_UNITS)]
   remarks: StrictStr | None = None
   expected_balances: dict[StrictStr, StrictInt] | None = None
 

@@ -40,7 +40,7 @@ from .schema import (
   SummaryTransaction,
   User,
 )
-from .telegram_announcer import TelegramAnnouncer
+from .telegram_announcer import TelegramAnnouncer, TelegramPost, WaitUntil
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +124,9 @@ class API(Starlette):
     self,
     config: Config,
     database: Database,
-    announcer: TelegramAnnouncer | None,
+    *,
+    telegram_post: TelegramPost | None = None,
+    wait_until: WaitUntil | None = None,
   ) -> None:
     """Bind the routes and their services to this application instance."""
     super().__init__(
@@ -139,7 +141,12 @@ class API(Starlette):
     )
     self.config = config
     self.ledger = Ledger(database, logger=logger)
-    self.announcer = announcer
+    self.announcer = TelegramAnnouncer.from_config(
+      config,
+      currency=self.ledger.currency,
+      post=telegram_post,
+      wait_until=wait_until,
+    )
 
   def _get_requester(self, request: Request) -> str:
     """Return requester identity from configured headers or remote address."""
@@ -221,7 +228,12 @@ class ConfigEndpoint(HTTPEndpoint):
   async def get(self, request: Request) -> Response:
     """Return the configured currency."""
     api: API = request.app
-    return _json_response(GetConfigResponse(currency=api.config.currency))
+    currency = api.ledger.currency
+    return _json_response(
+      GetConfigResponse(
+        currency=currency.code, currency_exponent=currency.exponent
+      )
+    )
 
 
 class UsersEndpoint(HTTPEndpoint):

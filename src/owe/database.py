@@ -4,6 +4,7 @@
 from abc import ABC, abstractmethod
 from collections import Counter
 
+from .currency import Currency
 from .record import Record
 from .user import User
 
@@ -61,8 +62,29 @@ class Database(ABC):
   """Abstract database backend for managing users and records."""
 
   @abstractmethod
-  def init(self) -> None:
-    """Create database tables and views if they do not already exist."""
+  def init(self, *, currency: Currency | None = None) -> None:
+    """Initialize the ledger or check its currency if already initialized."""
+
+  @abstractmethod
+  def get_currency(self) -> Currency:
+    """Return the currency and exponent stored in the ledger."""
+
+  @staticmethod
+  def _stored_currency(code: str, exponent: int) -> Currency:
+    try:
+      return Currency(code, exponent=exponent)
+    except ValueError as error:
+      raise DatabaseConfigurationError(str(error)) from error
+
+  @staticmethod
+  def _verify_currency(actual: Currency, expected: Currency | None) -> None:
+    # The ISO exponent may have changed since ledger creation. The stored
+    # exponent still determines the value of every existing amount.
+    if expected is not None and actual.code != expected.code:
+      msg = (
+        f"Database currency is {actual.code}, but {expected.code} was requested"
+      )
+      raise DatabaseConfigurationError(msg)
 
   @abstractmethod
   def sync_users(self, users: list[User]) -> None:

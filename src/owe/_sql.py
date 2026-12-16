@@ -4,10 +4,18 @@
 from collections.abc import Iterator
 from textwrap import dedent
 
+from .currency import Currency
 from .record import RecordType
 from .user import User
 
 SCHEMA = (
+  dedent("""
+    CREATE TABLE IF NOT EXISTS LedgerConfig(
+      id                INTEGER PRIMARY KEY CHECK(id = 1),
+      currency          TEXT NOT NULL,
+      currency_exponent INTEGER NOT NULL CHECK(currency_exponent >= 0)
+    );
+  """),
   dedent("""
     CREATE TABLE IF NOT EXISTS Users(
       id     TEXT PRIMARY KEY,
@@ -58,6 +66,12 @@ SCHEMA = (
   """),
 )
 
+INIT_CURRENCY = dedent("""
+  INSERT INTO LedgerConfig(id, currency, currency_exponent)
+  VALUES(1, ?, ?)
+  ON CONFLICT(id) DO NOTHING
+""")
+GET_CURRENCY = "SELECT currency, currency_exponent FROM LedgerConfig"
 ADD_USER = "INSERT INTO Users(id, name, active) VALUES(?, ?, ?)"
 SET_USER_ACTIVE = "UPDATE Users SET active = ? WHERE id = ?"
 DELETE_UNUSED_USER = dedent("""
@@ -87,6 +101,16 @@ SET_RECORD_ACTIVE = (
 )
 RECORD_EXISTS = "SELECT 1 FROM Records WHERE id = ?"
 GET_NET_BALANCES = "SELECT * FROM UserBalances"
+
+
+def initialize(
+  currency: Currency | None,
+) -> Iterator[tuple[str, tuple[str | int, ...]]]:
+  """Create the schema and set the currency only for a new ledger."""
+  for statement in SCHEMA:
+    yield statement, ()
+  initial = currency or Currency("USD")
+  yield INIT_CURRENCY, (initial.code, initial.exponent)
 
 
 def get_users(*, active_only: bool) -> str:

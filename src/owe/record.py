@@ -3,11 +3,8 @@
 
 import datetime as dt
 from dataclasses import dataclass
-from decimal import Decimal
 from enum import StrEnum
 from typing import Any
-
-from .money import CENTS_PER_UNIT, amount_to_cents
 
 
 class RecordType(StrEnum):
@@ -77,7 +74,7 @@ class Record:
 
   @staticmethod
   def from_csv_row(row: list[str]) -> "Record":
-    """Create a ``Record`` from a CSV row."""
+    """Create a record from a CSV row with an amount in integer minor units."""
     (
       record_id,
       record_type,
@@ -89,26 +86,29 @@ class Record:
       remarks,
       active,
     ) = row
+    if not amount.isdecimal() or (minor_units := int(amount)) == 0:
+      msg = f"Expected a positive integer amount in minor units, got {amount!r}"
+      raise ValueError(msg)
     return Record(
       id=int(record_id),
       type=RecordType(record_type),
       lender=lender,
       borrower=borrower,
-      amount=amount_to_cents(amount),
+      amount=minor_units,
       created_by=created_by,
       created_at=dt.datetime.fromisoformat(created_at),
       remarks=remarks,
       active=bool(int(active)),
     )
 
-  def to_csv_row(self) -> tuple[int, str, str, str, str, str, str, str, int]:
-    """Return values matching the ``csv_header`` CSV export order."""
+  def to_csv_row(self) -> tuple[int, str, str, str, int, str, str, str, int]:
+    """Return a CSV row with the amount in integer minor units."""
     return (
       self.id or 0,
       self.type.value,
       self.lender,
       self.borrower,
-      f"{Decimal(self.amount) / CENTS_PER_UNIT:.2f}",
+      self.amount,
       self.created_by,
       self.created_at.isoformat(timespec="milliseconds"),
       self.remarks or "",

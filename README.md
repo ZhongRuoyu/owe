@@ -91,23 +91,56 @@ The following command lists records in an existing `owe.db` file.
 docker run --rm -v "$PWD/owe.db":/owe.db zhongruoyu/owe owe record list
 ```
 
+## Ledger currency
+
+Each ledger uses one currency.
+Choose an ISO 4217 code with `owe database init --currency <code>` in the CLI
+or set `OWE_CURRENCY` on the standalone server or Worker.
+New ledgers default to `USD`.
+Owe accepts codes with a numeric minor unit exponent in its
+[bundled table](src/owe/_currency.py), generated from ISO 4217 List One.
+The exponent specifies how many decimal places the currency uses.
+The CLI and API accept totals up to $2^{63} - 1$ minor units before splitting.
+
+| Currency | Exponent | Entered amount | Stored amount |
+| -------- | -------- | -------------- | ------------- |
+| JPY      | 0        | 1234           | 1234          |
+| USD      | 2        | 12.34          | 1234          |
+| KWD      | 3        | 1.234          | 1234          |
+
+Owe stores the code and exponent in the database when you run
+`owe database init`, start the standalone server, or send the first API
+request to a Worker.
+You can then omit the currency setting.
+If you specify a different code, Owe refuses to open the ledger.
+Running initialization again preserves the stored settings and amounts.
+
 ## Command-line interface
 
 Use `owe` to manage users and records in a local SQLite database.
+The CLI reads `OWE_DATABASE`, defaulting to `owe.db` in the current directory.
+Pass `--database <path>` before the command to override it.
+Only `database init` accepts `--currency`.
+
+```sh
+owe --database trip.db database init --currency JPY
+owe --database trip.db record list --format csv
+```
 
 - `owe --version`:
   Show the installed version and exit.
-- `owe [--database <path>] database init`:
+- `owe database init [--currency <code>]`:
   Create the database and any missing tables and views.
-- `owe [--database <path>] user list [--active] [--format <format>]`:
+  Set the currency for a new ledger or check it for an existing ledger.
+- `owe user list [--active] [--format <format>]`:
   List all users, or only active users if `--active` is specified.
-- `owe [--database <path>] user add <id> <name>`:
+- `owe user add <id> <name>`:
   Add a user with the given ID and name.
-- `owe [--database <path>] user <activate|deactivate> <id>`:
+- `owe user <activate|deactivate> <id>`:
   Activate or deactivate the user with the given ID.
-- `owe [--database <path>] record list [--active] [--format <format>]`:
+- `owe record list [--active] [--format <format>]`:
   List all records, or only active records if `--active` is specified.
-- `owe [--database <path>] record add [options...] [--format <format>]`:
+- `owe record add [options...] [--format <format>]`:
   Add a record with the specified options and list the created records.
   Options:
   - `--type <DEBT|PAYMENT>`: Type of the record (required).
@@ -116,19 +149,21 @@ Use `owe` to manage users and records in a local SQLite database.
     Pass multiple `--borrower` for multiple distinct borrowers.
     The lender may be included for self-share splitting, but at least one
     borrower must differ from the lender.
-  - `--amount <amount>`: Total in currency units (e.g. `12.34`, required).
-    Owe splits it evenly, rounding each share up to the nearest cent.
+  - `--amount <amount>`: Total in major units (e.g. `12.34` for USD, required).
+    Owe rejects fractional minor units and rounds each split share up to the
+    next whole minor unit when necessary.
   - `--created-by <id>`: ID of the user creating the record (required).
   - `--remarks <remarks>`: Optional remarks for the record.
-- `owe [--database <path>] record <activate|cancel> --id <id> [--id <id> ...]`:
+- `owe record <activate|cancel> --id <id> [--id <id> ...]`:
   Update the status of records with the given IDs to active or inactive.
-- `owe [--database <path>] record summary [--format <format>]`:
+- `owe record summary [--format <format>]`:
   Show the summary of settlements.
 
-The `--database` option defaults to `OWE_DATABASE` or, if unset, `owe.db` in
-the current directory.
-`--format` accepts `table` (default) or `json`, both with amounts in cents.
-`record list` and `record add` also accept `csv`, which uses decimal amounts.
+`--format` accepts `table` (default) or `json`.
+`record list` and `record add` also accept `csv`.
+All formats report amounts in integer minor units.
+For example, entering `--amount 12.34` for a USD ledger with one borrower
+produces an amount of `1234`.
 
 ## Web server
 
@@ -177,7 +212,8 @@ The application can be configured with the following environment variables:
 - `OWE_LOG_LEVEL`: Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`,
   `CRITICAL`).
   Default: `INFO`.
-- `OWE_DATABASE`: Path to the SQLite database file (standalone only).
+- `OWE_DATABASE`: Path to the SQLite database file for the CLI and standalone
+  server.
   Default: `owe.db`.
 - `OWE_USERS`: Complete user list as a JSON object keyed by user ID, e.g.
   `{"alice":{"name":"Alice"},"bob":{"name":"Bob","active":false}}`.
@@ -187,8 +223,9 @@ The application can be configured with the following environment variables:
   they are deactivated.
   Use `{}` to clear the active list.
   Leave the variable unset or empty to manage users manually.
-- `OWE_CURRENCY`: ISO 4217 currency code displayed in the UI.
-  Default: `USD`.
+- `OWE_CURRENCY`: ISO 4217 code the standalone server or Worker uses to
+  initialize the [ledger currency](#ledger-currency) or verify it on startup.
+  If unset, Owe uses the stored currency or `USD` for a new ledger.
 - `OWE_REQUEST_ID_HEADER`: HTTP header to trust for the authenticated user's ID,
   to be used as the creator of records.
   When run behind Cloudflare Access, this can be set to
@@ -216,9 +253,11 @@ The application can be configured with the following environment variables:
 
 The paths below assume the default configuration.
 `POST` and `PATCH` requests require `Content-Type: application/json`.
-API amounts are in integer cents (e.g. `1234` for `12.34`).
+API amounts are in integer minor units.
+For JPY, the amount `1234` represents 1,234 yen.
 
-- `GET /api/config`: Get application configuration (e.g. currency).
+- `GET /api/config` returns the currency code and its minor unit exponent,
+  e.g. `{"currency":"JPY","currency_exponent":0}`.
 - `GET /api/users`: List active users.
 - `GET /api/records`: List all active and inactive records.
 - `POST /api/records`: Create one or more records.
@@ -228,10 +267,10 @@ API amounts are in integer cents (e.g. `1234` for `12.34`).
     The lender may be included for self-share splitting, but at least one
     borrower must differ from the lender.
   - `amount`: positive total amount split evenly among borrowers, with each
-    share rounded up to the nearest cent
+    share rounded up to a whole minor unit
   - `remarks`: optional remarks for the record
   - `expected_balances`: optional map of user IDs to signed net balances in
-    cents (positive for creditors, negative for debtors).
+    minor units (positive for creditors, negative for debtors).
     Omitted users have an expected balance of zero.
     If the balances have changed, the server returns `409 Conflict` without
     adding records.
@@ -264,7 +303,8 @@ Use Worker variables and secrets for the
 [application settings](#environment-variables).
 
 The first API request initializes the ledger.
-Set `OWE_USERS` in `.dev.vars` locally or in the deployed Worker's settings.
+Set `OWE_CURRENCY` and `OWE_USERS` as needed before that request, using
+`.dev.vars` locally or the deployed Worker's settings.
 If `OWE_USERS` is unset or empty, manage users on the deployed Worker through
 [Durable Objects Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/)
 in the `default` object of the `LedgerDurableObject` namespace.
@@ -284,6 +324,18 @@ uvx --from workers-py pywrangler dev --local
 # Deploy to Cloudflare
 uvx --from workers-py pywrangler deploy
 ```
+
+## Updating the currency table
+
+From the repository root, run `python scripts/update_currency.py` to regenerate
+`src/owe/_currency.py` from [ISO 4217 List One](https://www.six-group.com/en/products-services/financial-information/market-reference-data/data-standards.html).
+Each entry maps an alphabetic code to its English name, three-digit numeric
+code, and minor unit exponent.
+Review the diff for removed codes and changes to existing exponents before
+committing the generated file.
+Existing ledgers retain their stored exponents when the table changes.
+Removing a code prevents Owe from opening ledgers that use it.
+Only the update script needs to download currency data.
 
 ## License
 

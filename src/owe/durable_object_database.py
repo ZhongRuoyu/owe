@@ -5,8 +5,10 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from . import _sql as sql
+from .currency import Currency
 from .database import (
   Database,
+  DatabaseConfigurationError,
   DatabaseError,
   DatabaseInitializationError,
   DatabaseIntegrityError,
@@ -92,17 +94,29 @@ class DurableObjectDatabase(Database):
         raise failure from error
       raise DatabaseError(str(error)) from error
 
-  def init(self) -> None:
-    """Create the ledger tables and balance view together."""
+  def init(self, *, currency: Currency | None = None) -> None:
+    """Create the schema and check the currency in one transaction."""
 
     def create_schema() -> None:
-      for statement in sql.SCHEMA:
-        self._query(statement)
+      for statement, bindings in sql.initialize(currency):
+        self._query(statement, *bindings)
+      self._verify_currency(self.get_currency(), currency)
 
     try:
       self._transaction(create_schema)
+    except DatabaseConfigurationError:
+      raise
     except DatabaseError as error:
       raise DatabaseInitializationError(str(error)) from error
+
+  def get_currency(self) -> Currency:
+    """Read the stored currency and exponent from the Durable Object."""
+    rows = self._query(sql.GET_CURRENCY)
+    if not rows:
+      msg = "Ledger currency has not been initialized"
+      raise DatabaseConfigurationError(msg)
+    row = rows[0]
+    return self._stored_currency(row["currency"], row["currency_exponent"])
 
   def sync_users(self, users: list[User]) -> None:
     """Synchronize users in one Durable Object transaction."""

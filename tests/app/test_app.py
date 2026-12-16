@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.testclient import TestClient
 
-from owe import SqliteDatabase, User
+from owe import Currency, DatabaseConfigurationError, SqliteDatabase, User
 from owe.app import build_app, create_app, telegram_announcer
 from owe.app.config import Config, load_config
 from owe.app.telegram_announcer import TelegramAnnouncer
@@ -84,6 +84,51 @@ def test_invalid_users_leave_database_unchanged(
   assert database.get_users() == [User("existing", "Existing")]
 
 
+@pytest.mark.parametrize("code", ["", "ZZZ", "XAU"])
+def test_reject_unsupported_currency(code: str) -> None:
+  """Reject unknown codes and codes without a defined exponent at startup."""
+  with pytest.raises(ValueError, match="Unsupported currency"):
+    load_config(get={"OWE_CURRENCY": code}.get)
+
+
+def test_currency_conflict_precedes_user_sync(database_path: Path) -> None:
+  """A conflicting currency must prevent startup before the roster changes."""
+  database = SqliteDatabase(database_path, create=True)
+  initial = {"OWE_CURRENCY": "jpy", "OWE_USERS": '{"a":{"name":"Alice"}}'}
+  build_app(load_config(get=initial.get), database)
+  conflict = {"OWE_CURRENCY": "USD", "OWE_USERS": "{}"}
+  with pytest.raises(DatabaseConfigurationError, match=r"JPY.*USD"):
+    build_app(load_config(get=conflict.get), database)
+  assert database.get_users() == [User("a", "Alice")]
+  assert database.get_currency() == Currency("JPY")
+
+
+def test_reopened_ledger_currency_for_api_and_telegram(
+  database_path: Path,
+) -> None:
+  """Use stored precision for clients and notifications after a restart."""
+  database = SqliteDatabase(database_path, create=True)
+  database.init(currency=Currency("KWD"))
+  config = load_config(
+    get={
+      "OWE_USERS": '{"alice":{"name":"Alice"},"bob":{"name":"Bob"}}',
+      "OWE_TELEGRAM_BOT_TOKEN": "123:test",
+      "OWE_TELEGRAM_CHAT_ID": "1",
+    }.get
+  )
+  post = AsyncMock(return_value=b'{"ok":true}')
+  reopened = SqliteDatabase(database_path, create=False)
+  with TestClient(build_app(config, reopened, telegram_post=post)) as client:
+    assert client.get("/api/config").json() == {
+      "currency": "KWD",
+      "currency_exponent": 3,
+    }
+    response = client.post("/api/records", json=record_body(amount=1234))
+    assert response.status_code == HTTPStatus.OK
+  assert post.await_args is not None
+  assert "KWD 1.234" in json.loads(post.await_args.args[1])["text"]
+
+
 @pytest.mark.parametrize("prefix", ["/owe", "/owe/", "/"])
 def test_standalone_keeps_ui_and_isolated_app_state(
   database_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
@@ -92,15 +137,19 @@ def test_standalone_keeps_ui_and_isolated_app_state(
   monkeypatch.setenv("OWE_DATABASE", str(database_path))
   monkeypatch.setenv("OWE_URL_PREFIX", prefix)
   path = prefix.rstrip("/")
-  monkeypatch.setenv("OWE_CURRENCY", "EUR")
+  monkeypatch.delenv("OWE_CURRENCY", raising=False)
   monkeypatch.delenv("OWE_USERS", raising=False)
   monkeypatch.delenv("OWE_API_ONLY", raising=False)
   monkeypatch.delenv("OWE_TELEGRAM_BOT_TOKEN", raising=False)
   full_app = create_app()
+  monkeypatch.setenv("OWE_DATABASE", str(database_path.with_name("api.db")))
   monkeypatch.setenv("OWE_API_ONLY", "1")
-  monkeypatch.setenv("OWE_CURRENCY", "SGD")
+  monkeypatch.setenv("OWE_CURRENCY", "jpy")
   with TestClient(full_app) as full, TestClient(create_app()) as api_only:
-    assert full.get(f"{path}/api/config").json() == {"currency": "EUR"}
+    assert full.get(f"{path}/api/config").json() == {
+      "currency": "USD",
+      "currency_exponent": 2,
+    }
     page = full.get(f"{path}/")
     assert page.status_code == HTTPStatus.OK
     csp = page.content.index(b'<meta http-equiv="Content-Security-Policy"')
@@ -111,7 +160,7 @@ def test_standalone_keeps_ui_and_isolated_app_state(
       assert full.get(f"{path}/{asset}").status_code == HTTPStatus.OK
       assert api_only.get(f"{path}/{asset}").status_code == HTTPStatus.NOT_FOUND
     config = api_only.get(f"{path}/config", headers={"Origin": "https://test"})
-    assert config.json() == {"currency": "SGD"}
+    assert config.json() == {"currency": "JPY", "currency_exponent": 0}
     assert config.headers["Access-Control-Allow-Origin"] == "*"
     assert api_only.get(f"{path}/").status_code == HTTPStatus.NOT_FOUND
 
@@ -211,8 +260,12 @@ async def deliver_announcement(
 ) -> None:
   """Await the send inline or complete the task registered with the Worker."""
   pending: list[asyncio.Task[None]] = []
+  assert config.currency is not None
   announcer = TelegramAnnouncer.from_config(
-    config, post=post, wait_until=pending.append if worker else None
+    config,
+    currency=config.currency,
+    post=post,
+    wait_until=pending.append if worker else None,
   )
   assert announcer is not None
   # Bound the test as well, so a regression in the send timeout fails promptly.
@@ -232,14 +285,24 @@ def test_telegram_disabled_without_both_settings(missing: str) -> None:
   """Incomplete configuration leaves notifications disabled."""
   settings = {"OWE_TELEGRAM_BOT_TOKEN": "123:test", "OWE_TELEGRAM_CHAT_ID": "1"}
   del settings[missing]
-  assert TelegramAnnouncer.from_config(load_config(get=settings.get)) is None
+  config = load_config(get=settings.get)
+  assert TelegramAnnouncer.from_config(config, currency=Currency("USD")) is None
 
 
 @pytest.mark.parametrize("worker", [False, True], ids=["standalone", "worker"])
+@pytest.mark.parametrize(
+  ("code", "amount"), [("SGD", "1.00"), ("JPY", "100"), ("KWD", "0.100")]
+)
 def test_sends_formatted_telegram_message(
-  telegram_config: Config, caplog: pytest.LogCaptureFixture, *, worker: bool
+  telegram_config: Config,
+  caplog: pytest.LogCaptureFixture,
+  code: str,
+  amount: str,
+  *,
+  worker: bool,
 ) -> None:
   """Both runtimes send the same formatted text and chat ID to Telegram."""
+  telegram_config.currency = Currency(code)
   post = AsyncMock(return_value=b'{"ok":true}')
   asyncio.run(deliver_announcement(telegram_config, post, worker=worker))
   assert post.await_args is not None
@@ -248,7 +311,8 @@ def test_sends_formatted_telegram_message(
   assert json.loads(body) == {
     "chat_id": "1234",
     "text": (
-      "1 new Owe record added by alice:\n- [DEBT] alice -> bob: SGD 1.00\n"
+      "1 new Owe record added by alice:\n"
+      f"- [DEBT] alice -> bob: {code} {amount}\n"
     ),
   }
   assert "Telegram notification failed" not in caplog.text

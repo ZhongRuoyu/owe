@@ -4,6 +4,7 @@
 from functools import cache
 from logging import Logger
 
+from .currency import Currency
 from .database import Database
 from .record import AggregatedRecord, Record
 from .summary_transaction import SummaryTransaction
@@ -14,6 +15,7 @@ class Ledger:
   """Manage the users, records, and settlement summaries for one ledger."""
 
   _database: Database
+  _currency: Currency
   _logger: Logger | None
 
   def __init__(
@@ -22,9 +24,15 @@ class Ledger:
     *,
     logger: Logger | None = None,
   ) -> None:
-    """Initialize the service with a database dependency."""
+    """Open an initialized ledger using its stored currency."""
     self._database = database
+    self._currency = database.get_currency()
     self._logger = logger
+
+  @property
+  def currency(self) -> Currency:
+    """Return the currency and precision fixed at ledger creation."""
+    return self._currency
 
   def get_users(self, *, active_only: bool = False) -> list[User]:
     """Return users, optionally filtered to active users."""

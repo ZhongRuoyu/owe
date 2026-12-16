@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from owe import Record, User
+from owe import Currency, Record, User
 
 from .config import Config
 
@@ -55,7 +55,7 @@ class TelegramAnnouncer:
   """Format ledger updates and deliver them using the configured transport."""
 
   def __init__(
-    self, currency: str, send_message: Callable[[str], Awaitable[None]]
+    self, currency: Currency, send_message: Callable[[str], Awaitable[None]]
   ) -> None:
     """Use the given currency and asynchronous Telegram message sender."""
     self._currency = currency
@@ -66,6 +66,7 @@ class TelegramAnnouncer:
     cls,
     config: Config,
     *,
+    currency: Currency,
     post: TelegramPost | None = None,
     wait_until: WaitUntil | None = None,
   ) -> Self | None:
@@ -93,13 +94,13 @@ class TelegramAnnouncer:
       logger.warning("Telegram notification failed")
 
     if wait_until is None:
-      return cls(config.currency, send)
+      return cls(currency, send)
 
     async def schedule(message: str) -> None:
       # Let the ASGI response finish while the Worker keeps the send alive.
       wait_until(asyncio.create_task(send(message)))
 
-    return cls(config.currency, schedule)
+    return cls(currency, schedule)
 
   async def announce_records(
     self,
@@ -179,10 +180,10 @@ class TelegramAnnouncer:
     """Format one record as a human-readable notification line."""
     lender = self._try_get_user_name(record.lender, users_by_id)
     borrower = self._try_get_user_name(record.borrower, users_by_id)
-    amount = record.amount / 100
+    amount = self._currency.format_amount(record.amount)
     message = (
       f"[{record.type.value}] {lender} -> {borrower}: "
-      f"{self._currency} {amount:.2f}"
+      f"{self._currency.code} {amount}"
     )
     if record.remarks:
       message += f" ({record.remarks})"

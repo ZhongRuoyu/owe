@@ -13,7 +13,7 @@ from owe import Database, SqliteDatabase
 from .api import API
 from .config import Config, load_config
 from .redacting_filter import RedactingFilter
-from .telegram_announcer import TelegramAnnouncer, TelegramPost, WaitUntil
+from .telegram_announcer import TelegramPost, WaitUntil
 
 
 def create_app() -> Starlette:
@@ -41,13 +41,12 @@ def build_app(
     for handler in logging.getLogger().handlers:
       handler.addFilter(redacting_filter)
 
-  database.init()
+  database.init(currency=config.currency)
   if config.users is not None:
     database.sync_users(config.users)
-  announcer = TelegramAnnouncer.from_config(
-    config, post=telegram_post, wait_until=wait_until
+  api = API(
+    config, database, telegram_post=telegram_post, wait_until=wait_until
   )
-  api = API(config, database, announcer)
   app = Starlette()
   if config.api_only:
     app.mount(config.url_prefix, api)

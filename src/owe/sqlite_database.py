@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.request import pathname2url
 
 from . import _sql as sql
+from .currency import Currency
 from .database import (
   Database,
   DatabaseConfigurationError,
@@ -50,15 +51,33 @@ class SqliteDatabase(Database):
     self._connect_timeout = connect_timeout
     self._busy_timeout_ms = busy_timeout_ms
 
-  def init(self) -> None:
-    """Create database tables and views if they do not already exist."""
+  def init(self, *, currency: Currency | None = None) -> None:
+    """Create the schema and check the currency in one transaction."""
     with closing(self._connect()) as conn, conn:
       try:
-        for statement in sql.SCHEMA:
-          conn.execute(statement)
+        conn.execute("BEGIN IMMEDIATE")
+        for statement, bindings in sql.initialize(currency):
+          conn.execute(statement, bindings)
+        self._verify_currency(self._get_currency(conn), currency)
       except conn.Error as error:
         msg = f"Failed to initialize the database at {self._uri}: {error}"
         raise DatabaseInitializationError(msg) from error
+
+  def get_currency(self) -> Currency:
+    """Read the ledger currency without creating or modifying the database."""
+    with closing(self._connect()) as conn:
+      try:
+        return self._get_currency(conn)
+      except conn.Error as error:
+        msg = f"Failed to fetch ledger currency: {error}"
+        raise DatabaseError(msg) from error
+
+  def _get_currency(self, conn: "sqlite3.Connection") -> Currency:
+    row = conn.execute(sql.GET_CURRENCY).fetchone()
+    if row is None:
+      msg = "Ledger currency has not been initialized"
+      raise DatabaseConfigurationError(msg)
+    return self._stored_currency(row["currency"], row["currency_exponent"])
 
   def sync_users(self, users: list[User]) -> None:
     """Synchronize users while preventing concurrent writers during the read."""
@@ -149,6 +168,9 @@ class SqliteDatabase(Database):
         for record in records:
           cur.execute(sql.ADD_RECORD, record.to_insert_values())
           ids.append(cur.lastrowid)
+      except OverflowError as error:
+        msg = "Integer exceeds the SQLite signed 64-bit range"
+        raise DatabaseIntegrityError(msg) from error
       except conn.IntegrityError as error:
         msg = f"Failed to add records due to constraint violation: {error}"
         raise DatabaseIntegrityError(msg) from error

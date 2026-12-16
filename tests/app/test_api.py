@@ -16,6 +16,7 @@ from starlette import status
 from starlette.testclient import TestClient
 
 from owe import (
+  Currency,
   DatabaseError,
   Record,
   RecordType,
@@ -63,7 +64,7 @@ class SpyTelegramAnnouncer(TelegramAnnouncer):
 def database(database_path: Path) -> SqliteDatabase:
   """Seed a ledger with active and inactive users."""
   database = SqliteDatabase(database_path, create=True)
-  database.init()
+  database.init(currency=Currency("KWD"))
   database.add_user(User(id="alice", name="Alice"))
   database.add_user(User(id="bob", name="Bob"))
   database.add_user(User(id="carol", name="Carol"))
@@ -75,7 +76,7 @@ def database(database_path: Path) -> SqliteDatabase:
 def api(database_path: Path, database: SqliteDatabase) -> API:
   """Build an isolated API without reading the host environment."""
   config = load_config(get={"OWE_DATABASE": str(database_path)}.get)
-  return API(config, database, announcer=None)
+  return API(config, database)
 
 
 @pytest.fixture
@@ -121,14 +122,12 @@ def make_record(
   )
 
 
-def test_get_config_returns_client_config(api: API, client: TestClient) -> None:
-  """Ensure the config endpoint returns client-facing settings."""
-  api.config.currency = "SGD"
-
+def test_get_config_returns_client_config(client: TestClient) -> None:
+  """Return the stored currency even when the environment omits it."""
   response = client.get("/config")
 
   assert response.status_code == status.HTTP_200_OK
-  assert response.json() == {"currency": "SGD"}
+  assert response.json() == {"currency": "KWD", "currency_exponent": 3}
 
 
 def test_get_users_returns_active_users_only(client: TestClient) -> None:
@@ -394,26 +393,18 @@ def test_add_records_rejects_lender_only_borrowers(client: TestClient) -> None:
   }
 
 
-def test_add_records_rejects_invalid_schema(
-  client: TestClient, database: SqliteDatabase
+@pytest.mark.parametrize("amount", ["100", 1 << 63])
+def test_add_records_rejects_invalid_amount(
+  client: TestClient, database: SqliteDatabase, amount: str | int
 ) -> None:
   """Report the invalid field without returning the submitted data."""
-  response = client.post(
-    "/records",
-    json={
-      "type": RecordType.DEBT.value,
-      "lender": "alice",
-      "borrowers": ["bob"],
-      "amount": "100",
-      "remarks": None,
-    },
-  )
+  response = client.post("/records", json={**record_body(), "amount": amount})
 
   assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
   body = response.json()
   assert body["success"] is False
   assert body["error"].startswith("Invalid amount:")
-  assert "100" not in body["error"]
+  assert str(amount) not in body["error"]
   assert database.get_records() == []
 
 

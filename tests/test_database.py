@@ -12,8 +12,11 @@ import pytest
 
 from owe import (
   BalanceConflictError,
+  Currency,
   Database,
+  DatabaseConfigurationError,
   DatabaseConnectionError,
+  DatabaseInitializationError,
   DatabaseIntegrityError,
   Record,
   RecordNotFoundError,
@@ -79,27 +82,24 @@ class BindingStorage:
     self._connection.commit()
 
 
-@pytest.fixture
-def durable_database(database_path: Path) -> Iterator[DurableObjectDatabase]:
-  """Create an initialized SQLite-backed test storage binding."""
-  with closing(sqlite3.connect(database_path, isolation_level=None)) as conn:
-    db = DurableObjectDatabase(BindingStorage(conn))
-    db.init()
-    yield db
-
-
 @pytest.fixture(params=["sqlite", "durable-object"])
-def database(
+def uninitialized_database(
   database_path: Path,
   request: pytest.FixtureRequest,
 ) -> Iterator[Database]:
   """Run the ledger contract against both SQLite interfaces."""
   if request.param == "sqlite":
-    db = SqliteDatabase(database_path, create=True)
-    db.init()
-    yield db
+    yield SqliteDatabase(database_path, create=True)
   else:
-    yield request.getfixturevalue("durable_database")
+    with closing(sqlite3.connect(database_path, isolation_level=None)) as conn:
+      yield DurableObjectDatabase(BindingStorage(conn))
+
+
+@pytest.fixture
+def database(uninitialized_database: Database) -> Database:
+  """Initialize a new ledger with the default currency."""
+  uninitialized_database.init()
+  return uninitialized_database
 
 
 def add_users(database: Database) -> None:
@@ -133,9 +133,101 @@ def make_record(
 
 def test_init_creates_empty_database(database: Database) -> None:
   """Ensure schema initialization creates readable empty tables."""
+  assert database.get_currency() == Currency("USD")
   assert database.get_users() == []
   assert database.get_records() == []
   assert database.get_net_balances() == {}
+
+
+def test_currency_persists_across_initializations(
+  uninitialized_database: Database, database_path: Path
+) -> None:
+  """Allow matching and omitted settings without changing the currency."""
+  database = uninitialized_database
+  currency = Currency("JPY")
+  database.init(currency=currency)
+  database.init()
+  database.init(currency=currency)
+  assert database.get_currency() == currency
+  assert SqliteDatabase(database_path, create=False).get_currency() == currency
+  with closing(sqlite3.connect(database_path)) as conn:
+    assert conn.execute("SELECT * FROM LedgerConfig").fetchall() == [
+      (1, "JPY", 0)
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+      conn.execute("INSERT INTO LedgerConfig VALUES (2, 'USD', 2)")
+
+
+def test_currency_preserves_stored_exponent(
+  uninitialized_database: Database,
+) -> None:
+  """Keep the original scale even if the ISO exponent has since changed."""
+  database = uninitialized_database
+  original = Currency("USD", exponent=3)
+  database.init(currency=original)
+  database.init(currency=Currency("USD"))
+  stored = database.get_currency()
+  assert stored == original
+  assert stored.format_amount(1) == "0.001"
+
+
+def test_currency_mismatch_preserves_ledger(database: Database) -> None:
+  """Reject another currency even when its exponent is the same."""
+  add_users(database)
+  record = make_record()
+  database.add_records([record])
+  with pytest.raises(DatabaseConfigurationError, match=r"USD.*SGD"):
+    database.init(currency=Currency("SGD"))
+  assert database.get_currency() == Currency("USD")
+  assert database.get_records() == [record]
+
+
+def test_currency_verification_rolls_back_schema(
+  database: Database, database_path: Path
+) -> None:
+  """Verify the requested code before committing any schema repairs."""
+  with closing(sqlite3.connect(database_path)) as conn:
+    conn.execute("DROP VIEW UserBalances")
+    with pytest.raises(DatabaseConfigurationError, match=r"USD.*JPY"):
+      database.init(currency=Currency("JPY"))
+    view = conn.execute(
+      "SELECT 1 FROM sqlite_master WHERE name = 'UserBalances'"
+    )
+    assert view.fetchone() is None
+
+
+def test_missing_stored_currency(
+  database: Database, database_path: Path
+) -> None:
+  """Report a missing config row instead of assuming a default on read."""
+  with closing(sqlite3.connect(database_path)) as conn, conn:
+    conn.execute("DELETE FROM LedgerConfig")
+  with pytest.raises(DatabaseConfigurationError, match="not been initialized"):
+    database.get_currency()
+
+
+def test_unsupported_stored_currency(
+  database: Database, database_path: Path
+) -> None:
+  """Refuse to replace an unknown stored code with the default currency."""
+  with closing(sqlite3.connect(database_path)) as conn, conn:
+    conn.execute("UPDATE LedgerConfig SET currency = 'ZZZ'")
+  with pytest.raises(DatabaseConfigurationError, match="ZZZ"):
+    database.init()
+  with pytest.raises(DatabaseConfigurationError, match="ZZZ"):
+    database.get_currency()
+
+
+def test_currency_initialization_rolls_back_schema(
+  uninitialized_database: Database, database_path: Path
+) -> None:
+  """Roll back all schema changes if the currency cannot be stored."""
+  with closing(sqlite3.connect(database_path)) as conn:
+    conn.execute("CREATE TABLE LedgerConfig(id INTEGER PRIMARY KEY)")
+    with pytest.raises(DatabaseInitializationError):
+      uninitialized_database.init()
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    assert rows.fetchall() == [("LedgerConfig",)]
 
 
 def test_open_missing_database_without_create_fails(
@@ -440,10 +532,20 @@ def test_database_persists_rows_across_instances(
   assert len(reopened_database.get_records()) == expected_record_count
 
 
-def test_exact_integer_amounts(database: Database) -> None:
-  """Keep cents exactly representable across the JavaScript boundary."""
+@pytest.mark.parametrize("amount", [(1 << 53) + 1, (1 << 63) - 1])
+def test_exact_integer_amounts(database: Database, amount: int) -> None:
+  """Preserve integer minor units across the JavaScript boundary."""
   add_users(database)
-  amount = (1 << 53) + 1
   database.add_records([make_record(amount=amount)])
   assert database.get_records()[0].amount == amount
   assert database.get_net_balances() == {"alice": amount, "bob": -amount}
+
+
+def test_amount_overflow_rolls_back_batch(database: Database) -> None:
+  """Reject out-of-range amounts without inserting earlier records."""
+  add_users(database)
+  records = [make_record(), make_record(amount=1 << 63)]
+  with pytest.raises(DatabaseIntegrityError, match="signed 64-bit range"):
+    database.add_records(records)
+  assert database.get_records() == []
+  assert all(record.id is None for record in records)

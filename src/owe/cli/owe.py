@@ -11,6 +11,7 @@ from pathlib import Path
 
 from owe import (
   AggregatedRecord,
+  Currency,
   DatabaseError,
   Ledger,
   Record,
@@ -18,7 +19,6 @@ from owe import (
   SqliteDatabase,
   SummaryTransaction,
   User,
-  amount_to_cents,
 )
 
 
@@ -64,7 +64,7 @@ def print_users(users: list[User], *, output_format: str) -> None:
 
 
 def print_records(records: list[Record], *, output_format: str) -> None:
-  """Print a list of records in a fixed-width table or JSON format."""
+  """Print records with amounts in integer minor units."""
   match output_format:
     case "table":
       print_table(
@@ -172,7 +172,7 @@ def set_user_active(ledger: Ledger, user_id: str, *, active: bool) -> int:
 def list_records(
   ledger: Ledger, *, active_only: bool, output_format: str
 ) -> int:
-  """Print all records in a fixed-width table."""
+  """List records in the requested format."""
   try:
     records = ledger.get_records(active_only=active_only)
   except DatabaseError as error:
@@ -189,21 +189,21 @@ def add_records(  # noqa: PLR0913
   record_type: str,
   lender: str,
   borrowers: list[str],
-  amount: int,
+  amount: str,
   created_by: str,
   remarks: str | None = None,
   output_format: str,
 ) -> int:
   """Add a new aggregated record, and print the created records on success."""
-  aggregated_record = AggregatedRecord(
-    type=RecordType(record_type),
-    lender=lender,
-    borrowers=borrowers,
-    amount=amount,
-    created_by=created_by,
-    remarks=remarks,
-  )
   try:
+    aggregated_record = AggregatedRecord(
+      type=RecordType(record_type),
+      lender=lender,
+      borrowers=borrowers,
+      amount=ledger.currency.parse_amount(amount),
+      created_by=created_by,
+      remarks=remarks,
+    )
     records = ledger.add_records(aggregated_record)
   except (DatabaseError, ValueError) as error:
     print(f"Error: {error}", file=sys.stderr)
@@ -236,6 +236,14 @@ def show_summary(ledger: Ledger, *, output_format: str) -> int:
 
   print_summary(summary, output_format=output_format)
   return 0
+
+
+def _parse_currency(code: str) -> Currency:
+  """Report unsupported ISO 4217 codes as command-line argument errors."""
+  try:
+    return Currency(code.upper())
+  except ValueError as error:
+    raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -341,7 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
   )
   record_list_parser.add_argument(
     "--format",
-    help="output format for listing records",
+    help="output format for listing records (amounts in minor units)",
     choices=["table", "json", "csv"],
     default="table",
   )
@@ -370,8 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
   )
   record_add_parser.add_argument(
     "--amount",
-    help="total amount",
-    type=amount_to_cents,
+    help="total in major units of the ledger currency",
     required=True,
   )
   record_add_parser.add_argument(
@@ -385,7 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
   )
   record_add_parser.add_argument(
     "--format",
-    help="output format for created records",
+    help="output format for created records (amounts in minor units)",
     choices=["table", "json", "csv"],
     default="table",
   )
@@ -435,9 +442,18 @@ def build_parser() -> argparse.ArgumentParser:
     required=True,
   )
 
-  database_init_parser = database_command.add_parser(  # noqa: F841
+  database_init_parser = database_command.add_parser(
     "init",
-    help="initialize the database, creating tables if they do not exist",
+    help="create missing tables and initialize or verify the ledger currency",
+  )
+  database_init_parser.add_argument(
+    "--currency",
+    type=_parse_currency,
+    metavar="CODE",
+    help=(
+      "ISO 4217 code to initialize or verify the ledger currency "
+      "(new ledgers default to USD)"
+    ),
   )
 
   return parser
@@ -502,7 +518,7 @@ def handle_database_command(args: argparse.Namespace) -> int:
   match args.database_command:
     case "init":
       database = SqliteDatabase(args.database, create=True)
-      database.init()
+      database.init(currency=args.currency)
       result = 0
   if result is not None:
     return result
@@ -514,20 +530,20 @@ def main() -> int:
   parser = build_parser()
   args = parser.parse_args()
 
-  result = None
+  try:
+    if args.command == "database":
+      return handle_database_command(args)
+    database = SqliteDatabase(args.database, create=False)
+    ledger = Ledger(database)
+  except DatabaseError as error:
+    print(f"Error: {error}", file=sys.stderr)
+    return 1
+
   match args.command:
     case "user":
-      database = SqliteDatabase(args.database, create=False)
-      ledger = Ledger(database)
-      result = handle_user_command(ledger, args)
+      return handle_user_command(ledger, args)
     case "record":
-      database = SqliteDatabase(args.database, create=False)
-      ledger = Ledger(database)
-      result = handle_record_command(ledger, args)
-    case "database":
-      result = handle_database_command(args)
-  if result is not None:
-    return result
+      return handle_record_command(ledger, args)
   return 1
 
 
